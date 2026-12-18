@@ -110,6 +110,66 @@ Vdf *field(Vdf &obj, std::string_view key) {
     }
   return result;
 }
+bool iequals(std::string_view a, std::string_view b) {
+  return std::ranges::equal(a, b, [](char x, char y) {
+    return std::tolower(uint8_t(x)) == std::tolower(uint8_t(y));
+  });
+}
+// A field in any letter case: Steam reads keys regardless of case and rewrites
+// keys like "appname" -> "AppName" and "exe" -> "Exe" when it saves
+// shortcuts.vdf (ported from upstream Venture bc03cf06).
+Vdf *field_any(Vdf &obj, std::string_view key) {
+  if (auto exact = field(obj, key))
+    return exact;
+  for (auto &n : obj.children)
+    if (iequals(n.key, key))
+      return &n;
+  return nullptr;
+}
+// A string field in any letter case; prefers a non-empty value if Steam left
+// both an alternate-case key and an empty one.
+std::string text_any(Vdf &obj, std::string_view key) {
+  std::string fallback;
+  for (const auto &n : obj.children)
+    if (n.type == 1 && iequals(n.key, key) && !n.value.empty()) {
+      auto value = n.value.substr(0, n.value.size() - 1);
+      if (!value.empty())
+        return value;
+      fallback = std::move(value);
+    }
+  return fallback;
+}
+std::string unquoted(std::string value) {
+  if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+    value = value.substr(1, value.size() - 2);
+  return value;
+}
+// Compares a shortcut's saved exe / StartDir path with the expected one,
+// tolerating Steam's own formatting (quotes, slash direction, a trailing
+// slash, Windows drive and path case) while still noticing a moved install.
+bool same_shortcut_path(std::string_view saved, std::string_view expected) {
+  if (saved == expected)
+    return true;
+  auto normalize = [](std::string_view raw) {
+    std::string s = unquoted(std::string(raw));
+    if (s.empty())
+      return s;
+    std::string out = paths::utf8(paths::from_utf8(s).lexically_normal());
+#ifdef _WIN32
+    std::replace(out.begin(), out.end(), '/', '\\');
+    while (out.size() > 3 && out.back() == '\\')
+      out.pop_back();
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+#else
+    while (out.size() > 1 && out.back() == '/')
+      out.pop_back();
+#endif
+    return out;
+  };
+  const auto a = normalize(saved), b = normalize(expected);
+  return !a.empty() && a == b;
+}
 std::string text(Vdf &obj, std::string_view key) {
   auto n = field(obj, key);
   return n && n->type == 1 && !n->value.empty()
@@ -123,8 +183,12 @@ void put(Vdf &obj, std::string key, std::string value, uint8_t type = 1) {
   n.key = std::move(key);
   n.value = std::move(value);
   n.type = type;
-  if (auto old = field(obj, n.key))
+  // Replace Steam's own spelling of the key ("AppName") rather than adding a
+  // second field beside it; the file keeps Steam's spelling.
+  if (auto old = field_any(obj, n.key)) {
+    n.key = old->key;
     *old = std::move(n);
+  }
   else
     obj.children.push_back(std::move(n));
 }
@@ -143,13 +207,13 @@ uint32_t number(Vdf *n) {
   return v;
 }
 std::string owned_package(Vdf &entry) {
-  auto tags = field(entry, "tags");
+  auto tags = field_any(entry, "tags");
   if (!tags || tags->type != 0)
     return {};
   bool ours = std::ranges::any_of(tags->children, [](const Vdf &n) {
     return n.type == 1 && (n.value == std::string("Unknown Sources\0", 16) || n.value == std::string("Venture\0", 8));
   });
-  auto options = text(entry, "LaunchOptions");
+  auto options = text_any(entry, "LaunchOptions");
   if (!ours || !options.starts_with("--launch "))
     return {};
   auto package = options.substr(9);
@@ -469,7 +533,7 @@ bool listed(const fs::path &root, const fs::path &executable,
     if (!fs::exists(target))
       return games.empty();
     auto doc = read_vdf(paths::read(target, limit));
-    auto list = field(doc, "shortcuts");
+    auto list = field_any(doc, "shortcuts");
     std::map<std::string, Vdf *> owned;
     if (list)
       for (auto &e : list->children)
@@ -482,8 +546,9 @@ bool listed(const fs::path &root, const fs::path &executable,
       if (!paths::safe_launch_target(g.package) || !packages.insert(g.package).second)
         continue;
       auto found = owned.find(g.package);
-      if (found == owned.end() || text(*found->second, "appname") != g.name ||
-          text(*found->second, "exe") != exe || text(*found->second, "StartDir") != start)
+      if (found == owned.end() || text_any(*found->second, "appname") != g.name ||
+          !same_shortcut_path(text_any(*found->second, "exe"), exe) ||
+          !same_shortcut_path(text_any(*found->second, "StartDir"), start))
         return false;
     }
     return std::ranges::all_of(owned, [&](const auto &e) { return packages.contains(e.first); });
@@ -510,7 +575,7 @@ Result sync(const fs::path &root, const fs::path &executable,
   const bool existed = fs::exists(target);
   auto old = existed ? paths::read(target, limit) : std::string{};
   Vdf doc = existed ? read_vdf(old) : Vdf{};
-  auto list = field(doc, "shortcuts");
+  auto list = field_any(doc, "shortcuts");
   if (!list) {
     Vdf n;
     n.key = "shortcuts";
@@ -544,7 +609,7 @@ Result sync(const fs::path &root, const fs::path &executable,
     if (!paths::safe_launch_target(g.package) || !packages.insert(g.package).second)
       continue;
     Vdf entry = prior.contains(g.package) ? prior.at(g.package) : Vdf{};
-    auto id = number(field(entry, "appid"));
+    auto id = number(field_any(entry, "appid"));
     if (!id)
       id = appid(exe, g.name);
     while (keys.contains(std::to_string(next)))
@@ -560,7 +625,7 @@ Result sync(const fs::path &root, const fs::path &executable,
     put(entry, "OpenVR", integer(1), 2);
     put(entry, "AllowOverlay", integer(1), 2);
     put(entry, "AllowDesktopConfig", integer(1), 2);
-    if (!field(entry, "tags")) {
+    if (!field_any(entry, "tags")) {
       Vdf tags;
       tags.key = "tags";
       put(tags, "0", "Unknown Sources");
@@ -574,7 +639,7 @@ Result sync(const fs::path &root, const fs::path &executable,
       // type), stays; a custom icon is the shortcut's own icon field.
       const bool icon_kind = std::string_view(kind) == "icon";
       if (icon_kind)
-        if (auto *icon = field(entry, "icon"); icon && !icon->value.empty() &&
+        if (auto *icon = field_any(entry, "icon"); icon && !icon->value.empty() &&
             fs::exists(paths::from_utf8(icon->value.c_str())))
           continue;
       if (auto existing = artwork_present(destination); !existing.empty()) {
