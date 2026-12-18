@@ -1,0 +1,66 @@
+# Checks bug reports for a debug report, labels them and comments with what the report says
+# (.github/scripts/issue_triage.py). Bug reports that still have no readable debug report a few
+# days after being labelled needs-logs are closed by the daily sweep.
+name: Issue triage
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  schedule:
+    - cron: "17 6 * * *"  # daily sweep of needs-logs issues
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/scripts/issue_triage*.py", ".github/workflows/issue-triage.yml"]
+
+permissions:
+  contents: read
+
+env:
+  NEEDS_LOGS_DAYS: "3"  # days a bug report may stay without a debug report before it is closed
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install cryptography
+      - run: python .github/scripts/issue_triage_test.py
+
+  triage:
+    # Only this repository, and never comments on pull requests.
+    if: >-
+      github.repository == 'DeliciousMeatPop/Unknown-Sources' &&
+      github.event_name != 'pull_request' &&
+      !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: issue-triage-${{ github.event.issue.number || 'sweep' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install cryptography
+      # Issue text is read by the script from the event file, never put on a command line.
+      - name: Check the issue
+        if: github.event_name == 'issues' || github.event_name == 'issue_comment'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python .github/scripts/issue_triage.py event
+      - name: Close bug reports still without logs
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python .github/scripts/issue_triage.py sweep

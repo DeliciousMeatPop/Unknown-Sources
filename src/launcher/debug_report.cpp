@@ -1077,6 +1077,15 @@ fs::path write_debug_report(const DebugReport &request) {
   if (package.empty()) out += "Game: none launched yet\n";
   else if (request.game.empty()) out += std::format("Game: {}\n", package);
   else out += std::format("Game: {} ({})\n", request.game, package);
+  // The issue bot (.github/scripts/issue_triage.py) reads this line: whether the game is set to dev identity.
+  if (!request.app_id.empty()) {
+    bool dev = false;
+    try {
+      dev = library::Settings::load(request.data).dev_identity.contains(request.app_id);
+    } catch (const std::exception &) {
+    }
+    out += std::format("Dev identity: {}\n", dev ? "on" : "off");
+  }
 
   // What happened, then why: the summary a reader needs first.
   const std::string base = "runtime-" + package;
