@@ -216,7 +216,7 @@ TEST_CASE("debug report: the game's overrides, effective settings and launch env
              "display": {"mirror": "full"},
              "gameDisplay": {"1234": {"resolution": "quest3", "pcAudio": "on"},
                              "5678": {"textureCompression": "auto", "textureCompressionThreshold": 70}},
-             "controls": {"games": {"1234": {}}}})";
+             "controls": {"games": {"1234": {}}}, "devIdentity": ["5678"]})";
   auto report = [&](std::string app_id) {
     auto file = write_debug_report({.data = data, .version = "9.9.9", .package = "com.example.game",
                                     .app_id = std::move(app_id)});
@@ -224,6 +224,7 @@ TEST_CASE("debug report: the game's overrides, effective settings and launch env
     return std::string{std::istreambuf_iterator<char>(in), {}};
   };
   auto text = report("1234");
+  CHECK(text.find("Dev identity: off\n") != std::string::npos);  // read by .github/scripts/issue_triage.py
   CHECK(text.find("=== Settings for this game ===") != std::string::npos);
   CHECK(text.find("Game overrides:\n  resolution: 1680x1760\n  PC audio: on\n  controls: ") != std::string::npos);
   CHECK(text.find("  resolution: Quest 3 (1680x1760) (game override)") != std::string::npos);
@@ -243,6 +244,7 @@ TEST_CASE("debug report: the game's overrides, effective settings and launch env
   CHECK(text.find("  VENTURE_TEXTURE_COMPRESSION=auto\n") != std::string::npos);
 
   text = report("5678");
+  CHECK(text.find("Dev identity: on\n") != std::string::npos);
   CHECK(text.find("Game overrides:\n  texture compression: auto\n  texture compression threshold: 70%\n") !=
         std::string::npos);
   CHECK(text.find("  texture compression: Automatic (game override), threshold 70% (game override)") !=
@@ -250,6 +252,7 @@ TEST_CASE("debug report: the game's overrides, effective settings and launch env
   CHECK(text.find("  controls: the global controls") != std::string::npos);
 
   text = report("");
+  CHECK(text.find("Dev identity:") == std::string::npos);
   CHECK(text.find("Game overrides: (game not identified; the global settings apply)") != std::string::npos);
   fs::remove_all(data);
 }
