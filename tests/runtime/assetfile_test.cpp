@@ -167,7 +167,7 @@ TEST_CASE(
         ErrorCode::not_entitled);
   CHECK(venture::fs::exists(f.install / "paid.bundle"));
   auto needed = query(s, "DownloadByName", std::string("optional.bundle"));
-  CHECK(needed.error.message == "Venture: asset download requires launcher");
+  CHECK(needed.error.message == "Unknown Sources: asset download requires launcher");
   CHECK_FALSE(query(s, "DeleteById", std::uint64_t{222222}).error);
   CHECK(string_field(query(s, "Status", std::uint64_t{222222}).model,
                      "DownloadStatus") == "available");

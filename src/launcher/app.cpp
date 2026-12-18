@@ -93,7 +93,7 @@ App::App(Options options) : Core(std::move(options)) {
   if (!SDL_Init(SDL_INIT_VIDEO))
     throw std::runtime_error(std::string(video_unavailable_message()) + " (" + SDL_GetError() + ")");
   window_ = SDL_CreateWindow(
-      "Venture", 1380, 880,
+      "Unknown Sources", 1380, 880,
       SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN |
           (client_side_decorations() ? SDL_WINDOW_BORDERLESS : 0));
   if (!window_)
@@ -776,8 +776,8 @@ int run(Options options) {
     log::error("launcher", "Launcher initialization failed. See system "
                            "graphics configuration and folder permissions.");
     if (!direct) SDL_ShowSimpleMessageBox(
-        SDL_MESSAGEBOX_ERROR, "Venture",
-        "Venture could not start. Check graphics drivers and access to the "
+        SDL_MESSAGEBOX_ERROR, "Unknown Sources",
+        "Unknown Sources could not start. Check graphics drivers and access to the "
         "application data folder.",
         nullptr);
     return 1;

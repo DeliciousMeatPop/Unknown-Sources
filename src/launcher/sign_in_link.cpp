@@ -147,7 +147,7 @@ bool take_over(const fs::path &data) {
   const char *image = environment::getenv("APPIMAGE");
   const fs::path program = image && *image ? paths::from_utf8(image) : paths::executable();
   paths::atomic_write(user_data() / "applications" / kEntry,
-                      "[Desktop Entry]\nType=Application\nName=Venture sign-in\nNoDisplay=true\n"
+                      "[Desktop Entry]\nType=Application\nName=Unknown Sources sign-in\nNoDisplay=true\n"
                       "Exec=" + exec_arg(paths::utf8(program)) + " --sign-in-callback " +
                           exec_arg(paths::utf8(data)) + " %u\n"
                       "MimeType=" + kScheme + ";\n");

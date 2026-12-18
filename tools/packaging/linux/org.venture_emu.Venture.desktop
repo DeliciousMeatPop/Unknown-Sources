@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Venture
+Name=Unknown Sources
 GenericName=Quest game runtime
-Comment=Play Meta Quest games on PC VR
+Comment=Play Meta Quest games on PC VR (a Venture fork)
 Exec=venture %U
 Icon=org.venture_emu.Venture
 Terminal=false
 Categories=Game;
-Keywords=VR;OpenXR;Quest;
+Keywords=VR;OpenXR;Quest;Venture;
 StartupWMClass=org.venture_emu.Venture

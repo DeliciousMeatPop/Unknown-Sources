@@ -20,8 +20,8 @@ permissions:
 jobs:
   windows:
     # Only this repository builds; other forks and mirrors do not spend Actions minutes.
-    if: github.repository == 'DeliciousMeatPop/Venture-UnknownSourceEdition'
+    if: github.repository == 'DeliciousMeatPop/Unknown-Sources'
     uses: ./.github/workflows/windows.yml
   linux:
-    if: github.repository == 'DeliciousMeatPop/Venture-UnknownSourceEdition'
+    if: github.repository == 'DeliciousMeatPop/Unknown-Sources'
     uses: ./.github/workflows/linux.yml

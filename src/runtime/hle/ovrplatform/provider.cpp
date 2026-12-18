@@ -514,7 +514,7 @@ class OwnedLibrary final : public Provider {
 }  // namespace
 
 Error failure(ErrorCode code) {
-  const char* text = "Venture: Platform service unavailable";
+  const char* text = "Unknown Sources: Platform service unavailable";
   switch (code) {
     case ErrorCode::none:
       return {};
@@ -522,31 +522,31 @@ Error failure(ErrorCode code) {
       text = "Not supported on this Platform.";
       break;
     case ErrorCode::unauthenticated:
-      text = "Venture: sign in to Meta again";
+      text = "Unknown Sources: sign in to Meta again";
       break;
     case ErrorCode::not_entitled:
-      text = "Venture: no active entitlement for this Quest app";
+      text = "Unknown Sources: no active entitlement for this Quest app";
       break;
     case ErrorCode::unavailable:
-      text = "Venture: Meta service or network unavailable";
+      text = "Unknown Sources: Meta service or network unavailable";
       break;
     case ErrorCode::invalid_response:
-      text = "Venture: invalid Meta service response";
+      text = "Unknown Sources: invalid Meta service response";
       break;
     case ErrorCode::identity_mismatch:
-      text = "Venture: app or account session identity changed or mismatched";
+      text = "Unknown Sources: app or account session identity changed or mismatched";
       break;
     case ErrorCode::cancelled:
-      text = "Venture: Platform request cancelled";
+      text = "Unknown Sources: Platform request cancelled";
       break;
     case ErrorCode::uninitialized:
-      text = "Venture: Platform is not initialized";
+      text = "Unknown Sources: Platform is not initialized";
       break;
     case ErrorCode::incomplete:
-      text = "Venture: incomplete entitlement response; ownership unknown";
+      text = "Unknown Sources: incomplete entitlement response; ownership unknown";
       break;
     case ErrorCode::invalid_argument:
-      text = "Venture: invalid Platform argument";
+      text = "Unknown Sources: invalid Platform argument";
       break;
   }
   return {code, 0, text};

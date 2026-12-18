@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO = "https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition"
+REPO = "https://github.com/DeliciousMeatPop/Unknown-Sources"
 
 
 def run(cmd, cwd=None):

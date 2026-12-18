@@ -39,7 +39,7 @@ const char *usage() {
   // i18n: The whole --help text. Keep commands, options and the words in capitals
   // (GAME, ACCOUNT, FOLDER...) in English and keep the descriptions in one column;
   // lines are best under 80 characters.
-  return tr(R"(Venture command line
+  return tr(R"(Unknown Sources command line
 
 Usage: venture-cli [--json] [--offline] <command> [arguments]
 
@@ -374,7 +374,7 @@ private:
   void print(const Json &j) { std::cout << j.dump(2) << "\n"; }
   void need_queue() {
     if (!owns_download_queue())
-      throw std::runtime_error("The Venture launcher is open and manages downloads. Use it, or close it first.");
+      throw std::runtime_error("The Unknown Sources launcher is open and manages downloads. Use it, or close it first.");
   }
   void need_online() {
     if (options_.offline)
@@ -617,7 +617,7 @@ int Cli::status(const Args &) {
            {"launcherOpen", !owns_download_queue()}};
   if (json_)
     return print(out), 0;
-  std::cout << "Venture " << VENTURE_VERSION << "\n";
+  std::cout << "Unknown Sources " << VENTURE_VERSION << "\n";
   std::cout << "Games folder: " << paths::utf8(settings_.games) << "\n";
   if (accounts_.empty())
     std::cout << "Accounts:     none (venture-cli accounts sign-in)\n";
@@ -628,7 +628,7 @@ int Cli::status(const Args &) {
   std::cout << "Downloads:    " << (jobs.empty() ? std::string("none") : std::to_string(jobs.size()) + " in the queue")
             << "\n";
   if (!owns_download_queue())
-    std::cout << "The Venture launcher is open; it manages downloads until it closes.\n";
+    std::cout << "The Unknown Sources launcher is open; it manages downloads until it closes.\n";
   return 0;
 }
 
@@ -1277,7 +1277,7 @@ int Cli::accounts_cmd(const Args &args) {
     sign_out_account(key);
   else if (sub == "remove") {
     const bool saves = args.flag("--delete-saves");
-    if (!confirm(args, std::format("Remove {} from Venture{}?", name, saves ? " and delete its saves" : "")))
+    if (!confirm(args, std::format("Remove {} from Unknown Sources{}?", name, saves ? " and delete its saves" : "")))
       return 1;
     remove_account(key, saves);
   } else
@@ -1433,7 +1433,7 @@ int run_cli(const std::vector<std::string> &argv) {
     return 2;
   }
   if (args.flag("--version")) {
-    std::cout << "Venture " << VENTURE_VERSION << "\n";
+    std::cout << "Unknown Sources " << VENTURE_VERSION << "\n";
     return 0;
   }
   if (args.flag("--help") || args.words.empty() || args.words.front() == "help") {
@@ -1465,7 +1465,7 @@ int run_cli(const std::vector<std::string> &argv) {
     std::cerr << tr("error: ") << e.what() << "\n" << tr("See: venture-cli --help") << "\n";
     return 2;
   } catch (const Interrupted &) {
-    std::cerr << "\nInterrupted. Queued downloads continue the next time Venture opens.\n";
+    std::cerr << "\nInterrupted. Queued downloads continue the next time Unknown Sources opens.\n";
     return 130;
   } catch (...) {
     std::cerr << "error: " << exception_text() << "\n";

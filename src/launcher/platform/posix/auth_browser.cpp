@@ -293,7 +293,7 @@ void on_popup_close(void *, void *window) {
   w.api == 6 ? w.destroy4(window) : w.destroy3(window);
 }
 void on_popup_ready(void *view, void *) {
-  if (void *window = new_window("Sign in to Meta - Venture", 560, 760)) {
+  if (void *window = new_window("Sign in to Meta - Unknown Sources", 560, 760)) {
     connect(view, "close", on_popup_close, window);
     show(window, view);
   }
@@ -390,7 +390,7 @@ int helper_main() {
   // Before any web view exists: WebKit reads the DPI when its context starts.
   ensure_font_dpi(w);
   helper.loop = w.loop_new(nullptr, 0);
-  void *window = new_window("Sign in to Meta - Venture", 650, 820);
+  void *window = new_window("Sign in to Meta - Unknown Sources", 650, 820);
   // Ephemeral sessions keep cookies in memory, isolated for each sign-in.
   if (w.api == 6)
     helper.view = w.object_new(w.view_type(), "network-session",

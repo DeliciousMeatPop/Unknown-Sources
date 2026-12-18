@@ -18,8 +18,8 @@ template <std::size_t N> inline void identity_name(char (&out)[N], std::string_v
 inline XrApplicationInfo application_identity(std::string_view label, std::string_view package,
                                               std::int64_t version) {
   XrApplicationInfo info{};
-  identity_name(info.applicationName, !label.empty() ? label : (!package.empty() ? package : "Venture"));
-  if (!info.applicationName[0]) identity_name(info.applicationName, !package.empty() ? package : "Venture");
+  identity_name(info.applicationName, !label.empty() ? label : (!package.empty() ? package : "Unknown Sources"));
+  if (!info.applicationName[0]) identity_name(info.applicationName, !package.empty() ? package : "Unknown Sources");
   identity_name(info.engineName, !package.empty() ? package : "Venture");
   info.applicationVersion = static_cast<std::uint32_t>(std::clamp<std::int64_t>(version, 0,
                                   std::numeric_limits<std::uint32_t>::max()));

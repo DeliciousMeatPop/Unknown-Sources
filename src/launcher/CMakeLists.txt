@@ -57,11 +57,47 @@ if(WIN32)
   target_compile_options(venture PRIVATE -fms-extensions)
   target_link_libraries(venture PRIVATE dwmapi)
   # The executable's icon (taskbar, Start menu, shortcuts) is this edition's own multi-size
-  # assets/venture.ico (16 to 256 px), copied as is; the upstream venture-make-icon rasterizer is not used.
+  # assets/venture.ico (16 to 256 px, the logo on the same tile as assets/venture-icon.svg), copied as is; the upstream venture-make-icon rasterizer is not used.
   set(VENTURE_ICON ${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/venture.ico)
   configure_file(${CMAKE_CURRENT_SOURCE_DIR}/assets/venture.ico ${VENTURE_ICON} COPYONLY)
+  # Version info: the name Task Manager, Explorer and the taskbar show for venture.exe.
+  foreach(part MAJOR MINOR PATCH TWEAK)
+    if("${PROJECT_VERSION_${part}}" STREQUAL "")
+      set(VENTURE_RC_${part} 0)
+    else()
+      set(VENTURE_RC_${part} ${PROJECT_VERSION_${part}})
+    endif()
+  endforeach()
+  set(VENTURE_RC_QUAD "${VENTURE_RC_MAJOR},${VENTURE_RC_MINOR},${VENTURE_RC_PATCH},${VENTURE_RC_TWEAK}")
   file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/launcher.rc
-    CONTENT "1 ICON \"${VENTURE_ICON}\"\n" @ONLY)
+    CONTENT "1 ICON \"${VENTURE_ICON}\"
+1 VERSIONINFO
+FILEVERSION ${VENTURE_RC_QUAD}
+PRODUCTVERSION ${VENTURE_RC_QUAD}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK \"StringFileInfo\"
+  BEGIN
+    BLOCK \"040904B0\"
+    BEGIN
+      VALUE \"CompanyName\", \"Unknown Sources\"
+      VALUE \"FileDescription\", \"Unknown Sources\"
+      VALUE \"FileVersion\", \"${PROJECT_VERSION}\"
+      VALUE \"InternalName\", \"venture\"
+      VALUE \"OriginalFilename\", \"venture.exe\"
+      VALUE \"ProductName\", \"Unknown Sources\"
+      VALUE \"ProductVersion\", \"${PROJECT_VERSION}\"
+      VALUE \"Comments\", \"A fork of Venture by Villagers654\"
+      VALUE \"LegalCopyright\", \"GPL-3.0-or-later\"
+    END
+  END
+  BLOCK \"VarFileInfo\"
+  BEGIN
+    VALUE \"Translation\", 0x409, 1200
+  END
+END
+" @ONLY)
   set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/launcher.rc PROPERTIES OBJECT_DEPENDS ${VENTURE_ICON})
   target_sources(venture PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/launcher.rc ${VENTURE_ICON})
   add_custom_command(TARGET venture POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different

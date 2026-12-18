@@ -26,11 +26,11 @@ Result completed(const meta::File& f, std::string path) {
 }
 Error requires_launcher() {
   return {ErrorCode::unavailable, 0,
-          "Venture: asset download requires launcher"};
+          "Unknown Sources: asset download requires launcher"};
 }
 Error unknown_asset() {
   return {ErrorCode::not_entitled, 0,
-          "Venture: asset is unknown or unavailable to this account"};
+          "Unknown Sources: asset is unknown or unavailable to this account"};
 }
 // A language pack serves its exact tag first, else any tag of its language:
 // packs named for a language ("ko") serve the system's regional tag ("ko-KR").

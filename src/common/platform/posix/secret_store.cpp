@@ -292,7 +292,7 @@ Keyring keyring_save(const fs::path &file, const std::string &key, const std::st
   if (!l.ok) return Keyring::unreachable;
   auto location = root(file, key.empty()), slot = slot_of(key);
   GError *error = nullptr;
-  bool ok = l.store(&schema, SECRET_COLLECTION_DEFAULT, "Venture Meta session", plain.c_str(),
+  bool ok = l.store(&schema, SECRET_COLLECTION_DEFAULT, "Unknown Sources Meta session", plain.c_str(),
                     nullptr, &error, "root", location.c_str(), "slot", slot.c_str(), nullptr);
   auto result = outcome(error);
   return result == Keyring::ok && !ok ? Keyring::failed : result;

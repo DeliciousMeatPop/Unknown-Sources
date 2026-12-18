@@ -14,7 +14,7 @@ inline std::string app_icon_svg(std::string_view logo) {
                                : logo.substr(open + 1, close - open - 1);
   // The logo's 200-unit box maps to 176 units centered on the 256-unit tile.
   return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">)svg"
-                     R"svg(<rect x="4" y="4" width="248" height="248" rx="56" fill="#1A1B1E"/>)svg"
+                     R"svg(<rect x="4" y="4" width="248" height="248" rx="56" fill="#101625"/>)svg"
                      R"svg(<g transform="translate(15.36 13.48) scale(0.88)">)svg") +
          std::string(paths) + "</g></svg>";
 }
