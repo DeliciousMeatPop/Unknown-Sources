@@ -1,6 +1,7 @@
-# The tip of upstream Venture's main branch (Villagers654/Venture) that this fork has accounted for.
-# The Release workflow compares upstream's current main tip with the first line below that is not a
-# comment; if they differ, upstream has new commits and the release waits for your approval.
-# Update this line after you have merged or ported upstream's changes (or decided you do not need them).
-# Upstream main at 0.2.5.1 (its 0.2.5.1 hotfix, "ship the JRE's EC crypto", is already in this fork):
-f88cc2b7fb2556887926c637d21d037c1ea6856a
+# The newest STABLE release of upstream Venture (Villagers654/Venture) that this fork has taken in.
+# Policy: stable releases (tags with no "-", like v0.2.5.2) are merged whole. Pre-releases (alpha, rc)
+# are never merged whole; only standalone fixes are ported from them, one commit at a time.
+# The Release workflow compares upstream's newest stable tag with the first non-comment line below.
+# If they differ, the release waits for your approval. After merging the new stable release, put its
+# tag here (the version alone, no "v").
+0.2.5.2
