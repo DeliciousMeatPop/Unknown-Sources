@@ -62,7 +62,18 @@ public final class MediaCodec {
     codec.name = name;
     return codec;
   }
-  public String getName() { return name != null ? name : "c2.android." + mime.substring(mime.indexOf('/') + 1) + ".decoder"; }
+  public String getName() {
+    if (name != null) return name;
+    var listed = MediaCodecList.decoderFor(mime);
+    return listed != null ? listed.getName() : "c2.android." + mime.substring(mime.indexOf('/') + 1) + ".decoder";
+  }
+  /** The MediaCodecList entry this codec was created from (Attack on Titan VR's CRIWARE player asks for it). */
+  public MediaCodecInfo getCodecInfo() {
+    live();
+    var listed = MediaCodecList.decoderFor(mime);
+    return listed != null && (name == null || name.equals(listed.getName())) ? listed : new MediaCodecInfo(getName(), mime);
+  }
+  public String getCanonicalName() { return getCodecInfo().getCanonicalName(); }
   public static MediaCodec createEncoderByType(String mime) throws java.io.IOException {
     throw new java.io.IOException("Media encoding unavailable");
   }
