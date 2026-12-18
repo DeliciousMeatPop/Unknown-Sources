@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <deque>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -406,6 +407,9 @@ int helper_main() {
     }
   }).detach();
   auto &w = helper.web;
+  // WebKit's DMA-BUF renderer flickers on gamescope's Xwayland and hits an
+  // explicit-sync protocol error on Wayland with Mesa's zink (upstream e5a2f06d).
+  setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
   if (!load(w))
     return helper.send("error webkit"), 1;
   // Wayland only: without a Wayland display GTK fails to initialise rather
