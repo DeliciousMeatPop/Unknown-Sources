@@ -1122,6 +1122,17 @@ fs::path write_debug_report(const DebugReport &request) {
     out += "The game ran without a Meta user: no Meta account was signed in for it. Games that need one can "
            "stay on a black or loading screen.\n";
     steps.push_back("Sign in with Meta in Unknown Sources (the account that owns the game), then start the game again.");
+  } else if (!run->failed && (evidence.find("AcquireSync FAILED") != std::string::npos ||
+                              evidence.find("ReleaseSync FAILED") != std::string::npos)) {
+    // SteamVR's compositor could not take the game's frames (a shared texture between two
+    // graphics adapters): a black headset with sound, the game quit by hand (issue #28).
+    out += "SteamVR could not take the game's frames from the graphics card, so the headset stayed black. "
+           "This happens most often on laptops where SteamVR runs on the built-in graphics and the game on "
+           "the other graphics card.\n";
+    steps.push_back("In Windows Settings > System > Display > Graphics, set vrcompositor.exe and vrserver.exe "
+                    "(Steam\\steamapps\\common\\SteamVR\\bin\\win64) and venture-runtime.exe to High performance, "
+                    "restart SteamVR, then start the game again. With a Quest headset you can also make Meta "
+                    "Horizon Link the OpenXR runtime instead of SteamVR.");
   } else if (!run->failed) {
     out += "The last run did not fail. If the problem happened in an earlier run, start the game again, "
            "reproduce it, then send a new report.\n";

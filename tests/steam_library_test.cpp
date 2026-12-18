@@ -340,4 +340,29 @@ TEST_CASE("Steam sync while Steam runs asks for a restart only when its shortcut
   CHECK(sync(f.root, exe, {}, {games[0]}, [] { return true; }).pending);
   CHECK(sync(f.root, exe, {}, {games[0], {"com.example.two", "Renamed", ""}}, [] { return true; }).pending);
   CHECK(sync(f.root, f.root / "moved/venture.exe", {}, games, [] { return true; }).pending);
+  // Steam rewrites shortcut keys in PascalCase ("AppName", "Exe", "Tags") and
+  // may change path formatting (a trailing slash on StartDir). Games already
+  // listed must not bring the restart banner back (upstream Venture bc03cf06).
+  auto doc = read_vdf(paths::read(f.target));
+  for (auto &entry : doc.children[0].children)
+    for (auto &field : entry.children) {
+      if (field.key == "appname") field.key = "AppName";
+      else if (field.key == "exe") field.key = "Exe";
+      else if (field.key == "tags") field.key = "Tags";
+      else if (field.key == "LaunchOptions") field.key = "launchoptions";
+      else if (field.key == "StartDir" && field.value.size() >= 3)
+        field.value.insert(field.value.size() - 2, "/");
+    }
+  paths::atomic_write(f.target, write_vdf(doc));
+  CHECK_FALSE(sync(f.root, exe, {}, games, [] { return true; }).pending);
+  CHECK(sync(f.root, f.root / "moved/venture.exe", {}, games, [] { return true; }).pending);
+  // A sync with Steam closed rewrites the entries in place: no second "appname"
+  // beside Steam's "AppName", and Steam's spelling stays.
+  CHECK_FALSE(sync(f.root, exe, {}, games, [] { return false; }).pending);
+  for (auto &entry : read_vdf(paths::read(f.target)).children[0].children) {
+    int names = 0;
+    for (auto &field : entry.children)
+      names += field.key == "AppName" ? 1 : field.key == "appname" ? 100 : 0;
+    CHECK(names == 1);
+  }
 }

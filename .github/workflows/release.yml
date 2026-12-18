@@ -46,37 +46,32 @@ jobs:
           newer=false
           ours=$(sed -n 's/^project(Venture VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -1)
           # Upstream's tags: the newest stable (no "-") and the newest of any kind.
-          tags=$(git ls-remote --tags --refs "$UPSTREAM" 'v*' | sed 's|.*refs/tags/v||')
+          tags=$(git ls-remote --tags --refs "$UPSTREAM" 'v*' | sed 's|.*refs/tags/v||' | grep -E '^[0-9]+(\.[0-9]+)+(-|$)')
           stable=$(printf '%s\n' "$tags" | grep -v -- '-' | sort -V | tail -1)
           latest=$(printf '%s\n' "$tags" | sort -V | tail -1)
-          # Upstream's main tip against the one this fork has accounted for (.github/upstream-synced.txt). Comparing
-          # tips, not commit counts, keeps the check right when upstream rewrites or squashes its history.
-          tip=$(git ls-remote "$UPSTREAM" refs/heads/main | cut -f1)
+          # This fork numbers its own releases, so its version says nothing about upstream's. Instead
+          # .github/upstream-synced.txt names the newest upstream stable release this fork has taken in.
+          # Pre-releases never gate: only standalone fixes are ported from them.
           synced=$(grep -v '^#' .github/upstream-synced.txt | grep -m1 . | tr -d '[:space:]')
           {
             echo "### Upstream check"
             echo "| | |"; echo "|---|---|"
             echo "| This fork's version | \`$ours\` |"
             echo "| Upstream newest stable | \`${stable:-none}\` |"
+            echo "| Upstream stable this fork has taken in | \`${synced:-none}\` |"
             echo "| Upstream newest (any) | \`${latest:-none}\` |"
-            echo "| Upstream main tip | \`${tip:0:10}\` |"
-            echo "| Upstream main tip this fork has accounted for | \`${synced:0:10}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$SKIP" = "true" ]; then
             echo "Upstream check skipped by request." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ -z "$tags" ]; then
+            echo "::warning title=Upstream unreachable::Could not read upstream's tags; not gating on them."
           else
-            if [ -n "$stable" ] && [ "$stable" != "$ours" ] && [ "$(printf '%s\n%s\n' "$ours" "$stable" | sort -V | tail -1)" = "$stable" ]; then
-              echo "::warning title=Newer upstream release::Upstream Venture v$stable is newer than this fork's $ours. Merge or port it first, or approve to build anyway."
+            if [ -n "$stable" ] && [ "$stable" != "$synced" ] && [ "$(printf '%s\n%s\n' "$synced" "$stable" | sort -V | tail -1)" = "$stable" ]; then
+              echo "::warning title=Newer upstream release::Upstream Venture v$stable is a stable release this fork has not taken in (last: ${synced:-none}). Merge it, put $stable in .github/upstream-synced.txt, or approve to build anyway."
               newer=true
             fi
-            if [ -z "$tip" ]; then
-              echo "::warning title=Upstream unreachable::Could not read upstream's main branch; not gating on it."
-            elif [ "$tip" != "$synced" ]; then
-              echo "::warning title=Upstream main has moved::Upstream main is now ${tip:0:10}, this fork last accounted for ${synced:0:10}. Merge or port its changes (then update .github/upstream-synced.txt), or approve to build anyway."
-              newer=true
-            fi
-            if [ -n "$latest" ] && [ "$latest" != "$stable" ] && [ "$latest" != "$ours" ]; then
-              echo "::notice title=Upstream pre-release::Upstream has a pre-release, v$latest (not gating)."
+            if [ -n "$latest" ] && [ "$latest" != "$stable" ]; then
+              echo "::notice title=Upstream pre-release::Upstream has a pre-release, v$latest. Not gating: port any standalone fixes from it by hand."
             fi
           fi
           echo "newer=$newer" >> "$GITHUB_OUTPUT"
