@@ -72,15 +72,16 @@ do_deb() {
 Package: venture
 Version: $version
 Architecture: amd64
-Maintainer: Venture developers <https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition/issues>
+Maintainer: Unknown Sources maintainers <https://github.com/DeliciousMeatPop/Unknown-Sources/issues>
 Installed-Size: $(du -sk "$stage" | cut -f1)
 Depends: libc6 (>= 2.35), libgcc-s1
 Recommends: libvulkan1, libwayland-client0, libwayland-egl1, libxkbcommon0, libpipewire-0.3-0 | libpulse0, libsecret-1-0, libfontconfig1
 Section: games
 Priority: optional
-Homepage: https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition
-Description: Play Meta Quest games on PC VR
- Venture runs Meta Quest games on a PC VR headset through OpenXR. Every
+Homepage: https://github.com/DeliciousMeatPop/Unknown-Sources
+Description: Play Meta Quest games on PC VR (Unknown Sources, a Venture fork)
+ Unknown Sources, a fork of Venture by Villagers654, runs Meta Quest games
+ on a PC VR headset through OpenXR. Every
  library it needs beyond glibc, the Vulkan loader and the desktop session is
  bundled in /opt/venture.
 EOF
@@ -108,10 +109,10 @@ do_aur() {
   sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$sum/g" "$here/PKGBUILD.in" > "$aur/PKGBUILD"
   cat > "$aur/.SRCINFO" <<EOF
 pkgbase = venture-bin
-	pkgdesc = Play Meta Quest games on PC VR (prebuilt Linux release)
+	pkgdesc = Unknown Sources, a Venture fork: play Meta Quest games on PC VR (prebuilt Linux release)
 	pkgver = $version
 	pkgrel = 1
-	url = https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition
+	url = https://github.com/DeliciousMeatPop/Unknown-Sources
 	arch = x86_64
 	license = GPL-3.0-or-later
 	depends = glibc>=2.35
@@ -123,7 +124,7 @@ pkgbase = venture-bin
 	conflicts = venture
 	options = !strip
 	options = !debug
-	source = $base.tar.gz::https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition/releases/download/v$version/$base.tar.gz
+	source = $base.tar.gz::https://github.com/DeliciousMeatPop/Unknown-Sources/releases/download/v$version/$base.tar.gz
 	sha256sums = $sum
 
 pkgname = venture-bin

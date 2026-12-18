@@ -20,7 +20,7 @@ void prefer_native_video_driver() {
 }
 bool client_side_decorations() { return true; }
 const char* video_unavailable_message() {
-  return "The Venture launcher needs a Wayland session, and no Wayland display was reachable "
+  return "The Unknown Sources launcher needs a Wayland session, and no Wayland display was reachable "
          "(check WAYLAND_DISPLAY and XDG_RUNTIME_DIR).";
 }
 }  // namespace venture::launcher

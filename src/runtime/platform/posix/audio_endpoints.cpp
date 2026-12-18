@@ -118,7 +118,7 @@ struct Watcher {
   bool connect_once() {
     loop = pulse.mainloop_new();
     if (!loop) return false;
-    auto* c = pulse.context_new(pulse.mainloop_get_api(loop), "Venture audio endpoints");
+    auto* c = pulse.context_new(pulse.mainloop_get_api(loop), "Unknown Sources audio endpoints");
     bool keep = c != nullptr;
     if (c) {
       pulse.context_set_state_callback(c, on_state, this);

@@ -19,7 +19,7 @@ XrResult initialize_input() {
   auto instance = host_xr().instance;
   XrActionSetCreateInfo sci{XR_TYPE_ACTION_SET_CREATE_INFO};
   std::strcpy(sci.actionSetName, "vrapi");
-  std::strcpy(sci.localizedActionSetName, "Venture VrApi");
+  std::strcpy(sci.localizedActionSetName, "Unknown Sources VrApi");
   auto r = ::xrCreateActionSet(instance, &sci, &input.set);
   if (XR_FAILED(r))
     return r;

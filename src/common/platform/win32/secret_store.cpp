@@ -22,7 +22,7 @@ std::string crypt(std::string_view bytes, bool protect, std::string_view key) {
       output{};
   BOOL ok =
       protect
-          ? CryptProtectData(&input, L"Venture Meta session", &extra, nullptr,
+          ? CryptProtectData(&input, L"Unknown Sources Meta session", &extra, nullptr,
                              nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)
           : CryptUnprotectData(&input, nullptr, &extra, nullptr, nullptr,
                                CRYPTPROTECT_UI_FORBIDDEN, &output);

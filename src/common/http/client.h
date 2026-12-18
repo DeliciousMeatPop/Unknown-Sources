@@ -45,7 +45,7 @@ Response post_loopback(uint16_t port, std::string_view path,
                        const Fields &fields, std::stop_token stop = {});
 std::string get_public(std::string url, std::stop_token stop = {});
 // The GitHub repository whose releases the launcher's updater follows (this fork).
-inline constexpr std::string_view kReleaseRepo = "DeliciousMeatPop/Venture-UnknownSourceEdition";
+inline constexpr std::string_view kReleaseRepo = "DeliciousMeatPop/Unknown-Sources";
 // The latest published release of kReleaseRepo from GitHub's API; no account data is sent.
 Response get_latest_release(std::stop_token stop = {});
 // OculusDB's public package lookup (oculusdb.rui2015.me): only the package

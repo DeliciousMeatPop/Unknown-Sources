@@ -29,7 +29,7 @@ FileLock::FileLock(const fs::path &file, bool wait) : impl_(std::make_unique<Imp
   if (impl_->handle == INVALID_HANDLE_VALUE ||
       !LockFileEx(impl_->handle, LOCKFILE_EXCLUSIVE_LOCK | (wait ? 0 : LOCKFILE_FAIL_IMMEDIATELY), 0, 1, 0,
                   &impl_->overlap))
-    throw std::runtime_error("Could not lock Venture account data.");
+    throw std::runtime_error("Could not lock Unknown Sources account data.");
 }
 FileLock::~FileLock() = default;
 MappedFile::MappedFile(const fs::path &file) {

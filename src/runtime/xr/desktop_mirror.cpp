@@ -358,7 +358,7 @@ bool Mirror::open_window() {
   }
   video_ = true;
   auto title = application_name();
-  if (title.empty()) title = "Venture";
+  if (title.empty()) title = "Unknown Sources";
   window_ = SDL_CreateWindow(title.c_str(), 1280, 720,
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
   if (!window_) {
@@ -761,7 +761,7 @@ void Mirror::run() {
     user_closed_ = true;
     log::warn("mirror",
               "Desktop mirror window closed. The game is still running in your headset: closing the mirror does not "
-              "end it. To quit, use Quit game in the Venture launcher or the game's own menu.");
+              "end it. To quit, use Quit game in the Unknown Sources launcher or the game's own menu.");
   } else if (!stop_) {
     failed_ = true;
   }

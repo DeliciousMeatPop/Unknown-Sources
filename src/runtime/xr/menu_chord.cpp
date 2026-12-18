@@ -66,7 +66,7 @@ XrResult ensure(XrInstance instance) {
   if (chord_set) return XR_SUCCESS;
   XrActionSetCreateInfo ci{XR_TYPE_ACTION_SET_CREATE_INFO};
   std::strcpy(ci.actionSetName, "venture_menu_chord");
-  std::strcpy(ci.localizedActionSetName, "Venture optional menu chord");
+  std::strcpy(ci.localizedActionSetName, "Unknown Sources optional menu chord");
   ci.priority = 0; // Never outrank a game's higher-priority action set.
   auto result = ::xrCreateActionSet(instance, &ci, &chord_set);
   if (XR_FAILED(result)) return result;

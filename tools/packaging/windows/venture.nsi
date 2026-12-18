@@ -1,4 +1,4 @@
-; Venture installer for Windows 10/11 x64. Built by build_installer.py, which
+; Unknown Sources (a Venture fork) installer for Windows 10/11 x64. Built by build_installer.py, which
 ; passes the defines below and generates the file lists from the release
 ; layout's manifest. Per-user by default: no administrator rights, installs to
 ; %LOCALAPPDATA%\Programs\Venture (user data stays in %LOCALAPPDATA%\Venture).
@@ -21,7 +21,12 @@ SetCompressorDictSize 64
 !include WinVer.nsh
 !include x64.nsh
 
-!define APP "Venture"
+; APP is the name people see (shortcuts, Apps & features, dialogs). The
+; registry keys, install folder and data folder keep the upstream Venture
+; names so existing installs upgrade in place and keep their games and sign-in.
+; LEGACY_APP is the shortcut name earlier releases used; it is cleaned up.
+!define APP "Unknown Sources"
+!define LEGACY_APP "Venture"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Venture"
 !define APP_KEY "Software\Venture"
 ; Microsoft Edge WebView2 Runtime (Evergreen) client id, used only to tell
@@ -43,7 +48,8 @@ VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "${APP} installer"
-VIAddVersionKey "LegalCopyright" "MIT License"
+VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
+VIAddVersionKey "Comments" "A fork of Venture by Villagers654"
 
 !ifdef ICON
   !define MUI_ICON "${ICON}"
@@ -51,7 +57,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !endif
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\venture.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Start Venture"
+!define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
 ; The finish page's second checkbox creates an optional desktop shortcut.
 !define MUI_FINISHPAGE_SHOWREADME ""
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
@@ -140,7 +146,7 @@ Function .onInit
   SetRegView 64
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}
-    MessageBox MB_ICONSTOP|MB_OK "Venture needs 64-bit Windows 10 or 11." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "${APP} needs 64-bit Windows 10 or 11." /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd
@@ -161,13 +167,13 @@ Function WebView2Notice
   ${EndIf}
   ${If} $0 == ""
   ${OrIf} $0 == "0.0.0.0"
-    MessageBox MB_ICONINFORMATION|MB_YESNO "Sign in with Meta needs the Microsoft Edge WebView2 Runtime, which this PC does not have yet. Everything else in Venture works without it.$\r$\n$\r$\nOpen Microsoft's download page now?" /SD IDNO IDNO done
+    MessageBox MB_ICONINFORMATION|MB_YESNO "Sign in with Meta needs the Microsoft Edge WebView2 Runtime, which this PC does not have yet. Everything else in ${APP} works without it.$\r$\n$\r$\nOpen Microsoft's download page now?" /SD IDNO IDNO done
     ExecShell "open" "${WEBVIEW2_URL}"
   done:
   ${EndIf}
 FunctionEnd
 
-Section "Venture" SecMain
+Section "${APP}" SecMain
   SectionIn RO
   ; Upgrade in place: first remove exactly the files the previous version
   ; installed, so files dropped from the release do not linger.
@@ -182,6 +188,12 @@ Section "Venture" SecMain
   File "/oname=uninstall.lst" "${UNINSTALL_LIST}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
+  ; Shortcuts from releases named Venture: replace them with the new name.
+  Delete "$SMPROGRAMS\${LEGACY_APP}.lnk"
+  ${If} ${FileExists} "$DESKTOP\${LEGACY_APP}.lnk"
+    Delete "$DESKTOP\${LEGACY_APP}.lnk"
+    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\venture.exe"
+  ${EndIf}
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\venture.exe"
   WriteRegStr HKCU "${APP_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP}"
@@ -190,7 +202,7 @@ Section "Venture" SecMain
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/DeliciousMeatPop/Unknown-Sources"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" ${SIZE_KB}
@@ -205,6 +217,8 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"
+  Delete "$SMPROGRAMS\${LEGACY_APP}.lnk"
+  Delete "$DESKTOP\${LEGACY_APP}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegKey HKCU "${APP_KEY}"
   ; Games, sign-in and settings in %LOCALAPPDATA%\Venture are kept.

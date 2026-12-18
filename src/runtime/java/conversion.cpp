@@ -19,7 +19,7 @@ bool convert_apk(const ConversionOptions& options, ConvertedApk* output, std::st
     // operations. Keep the subprocess result in the system temporary directory.
     if (!std::filesystem::is_regular_file(paths::from_utf8(options.java)) ||
         !std::filesystem::is_regular_file(paths::from_utf8(options.tools) / "ready"))
-      throw std::runtime_error("incomplete Venture installation: bundled Java or DEX tools missing (" +
+      throw std::runtime_error("incomplete Unknown Sources installation: bundled Java or DEX tools missing (" +
                                options.java + ", " + options.tools + ")");
     const auto temporary = std::filesystem::temp_directory_path();
     std::random_device random;

@@ -225,7 +225,7 @@ std::string redirect(std::string_view from, const Response &r,
   curl_free(text);
   if (!allowed(result))
     throw std::runtime_error(allowed == allowed_delivery ? "File redirect is outside Meta delivery domains."
-                                                         : "Update redirect is outside Venture's GitHub releases.");
+                                                         : "Update redirect is outside this app's GitHub releases.");
   // A credential in a Location must obey the same host restriction as the
   // initial request.
   for (auto &[key, value] : query(parse_url(result).query))
@@ -588,12 +588,12 @@ void download(std::string url, const fs::path &dest, uint64_t expected,
 void download_release(std::string url, const fs::path &dest, uint64_t expected,
                       std::stop_token stop, const Progress &progress) {
   fetch_file(std::move(url), dest, expected, stop, progress, allowed_release,
-             "Update URL is outside Venture's GitHub releases.");
+             "Update URL is outside this app's GitHub releases.");
 }
 std::string get_release_text(std::string url, std::stop_token stop) {
   for (int i = 0; i < 8; ++i) {
     if (!allowed_release(url))
-      throw std::runtime_error("Update URL is outside Venture's GitHub releases.");
+      throw std::runtime_error("Update URL is outside this app's GitHub releases.");
     auto r = memory(url, nullptr, 1024 * 1024, stop);
     if (redirected(r.status)) {
       url = redirect(url, r, allowed_release);

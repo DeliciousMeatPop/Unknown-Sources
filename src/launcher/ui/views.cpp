@@ -210,7 +210,9 @@ void description(std::string_view raw, float width) {
 }
 
 // The community server, for help and news.
-constexpr const char* kProjectUrl = "https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition";
+constexpr const char* kProjectUrl = "https://github.com/DeliciousMeatPop/Unknown-Sources";
+// The upstream project this edition is a fork of.
+constexpr const char* kUpstreamUrl = "https://github.com/Villagers654/Venture";
 
 // A modal dialog in the house style; returns true while open. Every dialog is
 // a title, a short message, optional settings-style rows, and dialog_footer().
@@ -530,15 +532,21 @@ void App::draw_sidebar() {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   float win_h = ImGui::GetWindowHeight();
 
-  // Brand: the Venture logo and wordmark, on the page header's center line.
+  // Brand: the logo and wordmark, on the page header's center line.
   {
     ImVec2 row = ImGui::GetCursorScreenPos();
     float m = std::round(s(52));
     ImVec2 p{std::round(row.x + s(10)), std::round(row.y + (s(kHeaderHeight) - m) * 0.5f)};
     if (SDL_Texture* mark = logo(int(m)))
       draw_image(dl, ImTextureID(reinterpret_cast<uintptr_t>(mark)), p, {p.x + m, p.y + m});
-    draw_text(dl, fonts().semibold, 22, {std::round(p.x + m + s(14)), text_y(fonts().semibold, 22, row.y, s(kHeaderHeight))},
-              color::text, "Venture");
+    // The wordmark shrinks (down to 16) if the sidebar is too narrow for it at 22.
+    constexpr std::string_view wordmark = "Unknown Sources";
+    const float wx = std::round(p.x + m + s(14));
+    const float room = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - s(12) - wx;
+    float wsize = 22;
+    while (wsize > 16 && measure(fonts().semibold, wsize, wordmark).x > room) wsize -= 1;
+    draw_text(dl, fonts().semibold, wsize, {wx, text_y(fonts().semibold, wsize, row.y, s(kHeaderHeight))},
+              color::text, wordmark);
     ImGui::Dummy({0, s(kHeaderHeight)});
   }
   gap(kAfterHeader + 4);
@@ -1892,7 +1900,7 @@ void App::draw_settings() {
     int choice = int(std::ranges::find(percents, settings_.interface_size) - std::begin(percents));
     if (choice == 4) choice = 0;
     float dw = s(180);
-    setting_row(tr("Interface size"), "Makes text and everything else in Venture larger.", dw, s(38), [&] {
+    setting_row(tr("Interface size"), "Makes text and everything else in Unknown Sources larger.", dw, s(38), [&] {
       if (dropdown("interface-size", "", sizes, 4, &choice, dw))
         action([this, size = percents[choice]] {
           settings_.interface_size = size;
@@ -2128,13 +2136,13 @@ void App::draw_settings() {
   }
   divider();
   setting_row("Keep translated code",
-              "Saves the game code Venture translates, so later launches start sooner and load new areas without "
+              "Saves the game code Unknown Sources translates, so later launches start sooner and load new areas without "
               "stutter. Uses up to about 1 GB of disk per game.",
               s(44), s(24), [&] {
     if (toggle("translated-code", &settings_.keep_translated_code)) action([&] { save_settings(); });
   });
   divider();
-  setting_row("Check for updates", "Venture tells you when a new version is out.", s(44), s(24), [&] {
+  setting_row("Check for updates", "Unknown Sources tells you when a new version is out.", s(44), s(24), [&] {
     if (toggle("updates", &settings_.check_updates)) action([&] { save_settings(); });
   });
   ImGui::Dummy({0, 0});  // the last row keeps its bottom padding
@@ -2182,12 +2190,17 @@ void App::draw_settings() {
     if (SDL_Texture* mark = logo(int(m)))
       draw_image(adl, ImTextureID(reinterpret_cast<uintptr_t>(mark)), p, {p.x + m, p.y + m});
     float tx = std::round(p.x + m + s(16)), cy = p.y + m * 0.5f;
-    draw_text(adl, fonts().semibold, kBody, {tx, text_y(fonts().semibold, kBody, cy - s(10))}, color::text, "Venture");
+    draw_text(adl, fonts().semibold, kBody, {tx, text_y(fonts().semibold, kBody, cy - s(10))}, color::text, "Unknown Sources");
     draw_text(adl, fonts().regular, kSmall, {tx, text_y(fonts().regular, kSmall, cy + s(10))}, color::text2,
-              "Version " VENTURE_VERSION);
+              "Version " VENTURE_VERSION ", a fork of Venture by Villagers654");
     float bw = row_button_w("Project on GitHub", icons::people);
+    float uw = row_button_w("Upstream Venture", icons::globe);
     ImGui::Dummy({m, m});
-    ImGui::SetCursorScreenPos({p.x + ImGui::GetContentRegionAvail().x - bw, cy - s(19)});
+    const float right = p.x + ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorScreenPos({right - bw - s(10) - uw, cy - s(19)});
+    if (button("Upstream Venture##upstream", icons::globe, Tone::secondary, {uw, s(38)}))
+      action([] { open_url(kUpstreamUrl); });
+    ImGui::SetCursorScreenPos({right - bw, cy - s(19)});
     if (button("Project on GitHub##project", icons::people, Tone::secondary, {bw, s(38)}))
       action([] { open_url(kProjectUrl); });
     ImGui::SetCursorScreenPos({p.x, p.y + m});
@@ -2587,7 +2600,7 @@ void App::draw_game_advanced(const std::string& id, float width) {
     if (!advanced_confirmed_) {
       // i18n: Warning before a game's troubleshooting switches are shown.
       dialog_text(tr("Troubleshooting settings"),
-                  tr("These change how Venture runs this game. A wrong choice can make it look broken or crash. "
+                  tr("These change how Unknown Sources runs this game. A wrong choice can make it look broken or crash. "
                      "Change them only when asked to in a bug report."));
       // Cancel is the default (the main button, last), and Enter and Escape choose it.
       int clicked = dialog_footer({{tr("Show them")}, {tr("Cancel"), Tone::primary}});
@@ -2743,7 +2756,7 @@ void App::manual_sign_in() {
   const float w = ImGui::GetContentRegionAvail().x;
   const bool paste = link_handler_ != 1 || auth_paste_open_;
   text(sf, kSmall, color::text, paste ? "1. Open this link in any browser and sign in to Meta."
-                                      : "Open this link in any browser and sign in to Meta. When it asks, let it open Venture.");
+                                      : "Open this link in any browser and sign in to Meta. When it asks, let it open Unknown Sources.");
   gap(8);
   const float copy_w = button_width("Copy link"), open_w = button_width("Open");
   ImVec2 p = ImGui::GetCursorScreenPos();
@@ -2832,7 +2845,7 @@ void App::draw_account() {
         if (usable && !a.primary && accounts_.size() > 1 && menu_item("Open at startup", icons::star))
           action([&, key = a.key] { mark_primary(key); });
         if (a.signed_in && menu_item("Sign out", icons::signout)) action([&, key = a.key] { sign_out_account(key); });
-        if (menu_item("Remove from Venture", icons::trash, true)) {
+        if (menu_item("Remove from Unknown Sources", icons::trash, true)) {
           remove_account_ = a.key;
           remove_saves_ = false;
         }
@@ -2930,7 +2943,7 @@ void App::draw_remove_account() {
   if (begin_dialog("Remove account?", 460)) {
     const AccountView* a = remove_account_ ? account(*remove_account_) : nullptr;
     dialog_text("Remove " + (a ? account_name(*a) : std::string("this account")) + "?",
-                "Venture forgets its sign-in. Installed games stay, and you can add the account again any time.");
+                "Unknown Sources forgets its sign-in. Installed games stay, and you can add the account again any time.");
     gap(10);
     divider();
     setting_row("Also delete its saves", "Saves can't be recovered once deleted.", s(44), s(24),
@@ -3216,7 +3229,7 @@ void App::draw_import() {
       save_game_ = games[index].id;
       const bool running = running_.contains(save_game_) && running_[save_game_].process.active();
       ImGui::SetCursorPos({row.x + inner - fw - hw - tw - s(20), row.y});
-      constexpr auto replaces = "Replaces the game's saves in Venture; the current ones are kept in a backup.";
+      constexpr auto replaces = "Replaces the game's saves in Unknown Sources; the current ones are kept in a backup.";
       if (button("From a folder##saves-page", icons::folder, Tone::secondary, {fw, s(kControlH)}, !running))
         choose_save_folder(save_game_);
       if (ImGui::IsItemHovered())
@@ -3611,7 +3624,7 @@ void App::draw_flatpak_steamvr() {
     // i18n: Shown at start in the Linux Flatpak when SteamVR is the active OpenXR runtime.
     dialog_text(tr("SteamVR does not work with the Flatpak"),
                 tr("SteamVR is your OpenXR runtime, and the Flatpak sandbox cannot reach SteamVR, so games will not "
-                   "start. Use the Venture AppImage, tarball or your distribution's package with SteamVR, or use "
+                   "start. Use the Unknown Sources AppImage, tarball or your distribution's package with SteamVR, or use "
                    "WiVRn or Monado with the Flatpak."));
     int clicked = dialog_footer({{tr("OK"), Tone::primary}});
     if (clicked < 0 && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) ||
@@ -3650,7 +3663,7 @@ void App::draw_save_export() {
     const meta::Game* g = game(save_export_target_);
     dialog_text(g ? trf("Send the saves of {0} to the headset?", g->name)
                   : std::string(tr("Send this game's saves to the headset?")),
-                tr("This closes the game on the headset and replaces its saves with Venture's copy. "
+                tr("This closes the game on the headset and replaces its saves with Unknown Sources' copy. "
                    "The headset's current saves are backed up on this computer first."));
     const int clicked = dialog_footer({{tr("Cancel")}, {tr("Send to headset"), Tone::primary, true, icons::save}});
     if (clicked == 1) action([id = save_export_target_, this] { export_saves_later(id); });
@@ -3900,10 +3913,10 @@ void App::draw_update() {
       detail += total ? std::format("Downloading the update: {}%", done * 100 / total)
                       : std::string("Downloading the update\xE2\x80\xA6");
     } else if (update_->method == update::Method::installer)
-      detail += "Venture closes to install it. Your games and saves stay.";
+      detail += "Unknown Sources closes to install it. Your games and saves stay.";
     else
-      detail += "Venture replaces this AppImage and restarts. Your games and saves stay.";
-    dialog_text(std::format("Venture {} is available", version), detail);
+      detail += "Unknown Sources replaces this AppImage and restarts. Your games and saves stay.";
+    dialog_text(std::format("Unknown Sources {} is available", version), detail);
     if (update_ && !update_->error.empty()) {
       gap(8);
       ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + g_dialog_w);

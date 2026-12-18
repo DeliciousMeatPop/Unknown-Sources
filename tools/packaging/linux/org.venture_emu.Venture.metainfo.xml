@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>org.venture_emu.Venture</id>
-  <name>Venture</name>
+  <name>Unknown Sources</name>
   <summary>Play Meta Quest games on PC VR</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <description>
-    <p>Venture runs Meta Quest games on a PC VR headset through OpenXR.</p>
+    <p>Unknown Sources is a fork of Venture by Villagers654. It runs Meta Quest games on a PC VR headset through OpenXR, and adds an opt-in dev identity for development builds and apps from outside the Meta store.</p>
   </description>
   <launchable type="desktop-id">org.venture_emu.Venture.desktop</launchable>
-  <url type="homepage">https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition</url>
-  <url type="bugtracker">https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition/issues</url>
+  <url type="homepage">https://github.com/DeliciousMeatPop/Unknown-Sources</url>
+  <url type="bugtracker">https://github.com/DeliciousMeatPop/Unknown-Sources/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="@VERSION@"/>

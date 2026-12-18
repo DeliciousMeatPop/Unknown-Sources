@@ -94,7 +94,7 @@ void apply(Method method, const fs::path &file) {
     start_detached(file, {});
     return;
   }
-  if (method != Method::appimage) throw std::runtime_error("This copy of Venture updates from the release page.");
+  if (method != Method::appimage) throw std::runtime_error("This copy of Unknown Sources updates from the release page.");
   const auto *image = environment::getenv("APPIMAGE");
   if (!image || !*image) throw std::runtime_error("Could not find this AppImage.");
   const fs::path target = paths::from_utf8(image);

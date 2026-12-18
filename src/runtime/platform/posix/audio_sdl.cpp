@@ -185,7 +185,7 @@ ma_result device_stop(ma_device* device) {
 }
 ma_result context_init(ma_context*, const ma_context_config*, ma_backend_callbacks* callbacks) {
   // The name desktop mixers show for the stream.
-  if (!SDL_GetHint(SDL_HINT_APP_NAME)) SDL_SetHint(SDL_HINT_APP_NAME, "Venture");
+  if (!SDL_GetHint(SDL_HINT_APP_NAME)) SDL_SetHint(SDL_HINT_APP_NAME, "Unknown Sources");
   // Reference counted by SDL: each context holds the subsystem.
   if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return MA_NO_BACKEND;
   callbacks->onContextInit = context_init;

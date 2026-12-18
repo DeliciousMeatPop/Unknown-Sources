@@ -282,7 +282,7 @@ void open_popup(const std::shared_ptr<BrowserState> &state,
   }
   auto owned = std::make_unique<Popup>();
   auto *popup = owned.get();
-  popup->window = CreateWindowExW(0, L"VentureMetaAuthPopup", L"Sign in to Meta - Venture",
+  popup->window = CreateWindowExW(0, L"VentureMetaAuthPopup", L"Sign in to Meta - Unknown Sources",
                                   WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 560, 760,
                                   state->window, nullptr, GetModuleHandleW(nullptr), popup);
   state->popups.push_back(std::move(owned));
@@ -389,7 +389,7 @@ void AuthBrowser::open(std::string url, const fs::path &data) {
     popup_class.lpszClassName = L"VentureMetaAuthPopup";
     RegisterClassW(&popup_class);
     state->window =
-        CreateWindowExW(0, wc.lpszClassName, L"Sign in to Meta - Venture",
+        CreateWindowExW(0, wc.lpszClassName, L"Sign in to Meta - Unknown Sources",
                         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 650,
                         820, nullptr, nullptr, wc.hInstance, state.get());
     impl_->window = state->window;

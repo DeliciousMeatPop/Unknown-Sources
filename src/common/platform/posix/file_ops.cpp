@@ -24,7 +24,7 @@ FileLock::FileLock(const fs::path &file, bool wait) : impl_(std::make_unique<Imp
   impl_->fd =
       open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (impl_->fd < 0 || flock(impl_->fd, LOCK_EX | (wait ? 0 : LOCK_NB)))
-    throw std::runtime_error("Could not lock Venture account data.");
+    throw std::runtime_error("Could not lock Unknown Sources account data.");
 }
 FileLock::~FileLock() = default;
 MappedFile::MappedFile(const fs::path &file) {

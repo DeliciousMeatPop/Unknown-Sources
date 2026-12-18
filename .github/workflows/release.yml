@@ -2,7 +2,7 @@
 # version in CMakeLists.txt by what they say (see "Next version" below; normally just the last number,
 # 0.2.5.5 -> 0.2.5.6), commits that to main, tags it, then builds and drafts the release below. Pushing a version tag by hand still works. A version tag (v1.2.3, or v1.2.3-rc1 for a pre-release) builds every download from source, runs the
 # tests on those builds, and attaches them to a draft GitHub Release; the release text is reviewed before it is published.
-# Only DeliciousMeatPop/Venture-UnknownSourceEdition builds releases.
+# Only DeliciousMeatPop/Unknown-Sources builds releases.
 name: Release
 
 on:
@@ -29,7 +29,7 @@ jobs:
   # Setup, once: Settings > Environments > New environment "upstream-newer" > Required reviewers: you
   # (leave "Prevent self-review" off).
   upstream-check:
-    if: github.repository == 'DeliciousMeatPop/Venture-UnknownSourceEdition'
+    if: github.repository == 'DeliciousMeatPop/Unknown-Sources'
     runs-on: ubuntu-24.04
     outputs:
       newer: ${{ steps.check.outputs.newer }}
@@ -95,7 +95,7 @@ jobs:
   # If main is protected, allow GitHub Actions to push to it, or this job fails before anything is built.
   bump:
     needs: [upstream-check, upstream-confirm]
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'DeliciousMeatPop/Venture-UnknownSourceEdition' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -153,7 +153,7 @@ jobs:
 
   windows:
     needs: [upstream-check, upstream-confirm, bump]
-    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Venture-UnknownSourceEdition' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
+    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
     uses: ./.github/workflows/windows.yml
     with:
       test: true
@@ -161,7 +161,7 @@ jobs:
       ref: ${{ needs.bump.outputs.tag }}
   linux:
     needs: [upstream-check, upstream-confirm, bump]
-    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Venture-UnknownSourceEdition' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
+    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
     uses: ./.github/workflows/linux.yml
     with:
       test: true

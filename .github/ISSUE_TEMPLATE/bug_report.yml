@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Please read before filing.** This is the *Unknown Source Edition* fork. It adds a per-app **dev identity** (a local developer account, with no Meta entitlement check) so apps from other stores can run, and a few small fixes on top of upstream Venture.
+        **Please read before filing.** This is *Unknown Sources*, a fork of Venture. It adds a per-app **dev identity** (a local developer account, with no Meta entitlement check) so apps from other stores can run, and a few small fixes on top of upstream Venture.
 
         - If your problem happens with the **dev identity off**, it is most likely an upstream Venture problem and belongs at https://github.com/Villagers654/Venture/issues.
         - **Issues without logs will be closed without comment.**

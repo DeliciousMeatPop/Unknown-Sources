@@ -1,8 +1,8 @@
-# French translation of Venture's interface.
+# French translation of the Unknown Sources interface.
 # Made on Crowdin; seeded from RiftLift's French text.
 msgid ""
 msgstr ""
-"Project-Id-Version: Venture\n"
+"Project-Id-Version: Unknown Sources\n"
 "Language: fr\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -12,7 +12,7 @@ msgstr ""
 #. The whole --help text. Keep commands, options and the words in capitals (GAME, ACCOUNT, FOLDER...) in English and keep the descriptions in one column; lines are best under 80 characters.
 #: src/launcher/cli.cpp:40
 msgid ""
-"Venture command line\n"
+"Unknown Sources command line\n"
 "\n"
 "Usage: venture-cli [--json] [--offline] <command> [arguments]\n"
 "\n"
@@ -275,8 +275,8 @@ msgstr "Masquer de la bibliothèque"
 msgid "SteamVR does not work with the Flatpak"
 msgstr "SteamVR ne fonctionne pas avec le Flatpak"
 
-msgid "SteamVR is your OpenXR runtime, and the Flatpak sandbox cannot reach SteamVR, so games will not start. Use the Venture AppImage, tarball or your distribution's package with SteamVR, or use WiVRn or Monado with the Flatpak."
-msgstr "SteamVR est votre runtime OpenXR, et le bac à sable du Flatpak ne peut pas atteindre SteamVR : les jeux ne démarreront pas. Utilisez l'AppImage, l'archive tar ou le paquet de votre distribution de Venture avec SteamVR, ou utilisez WiVRn ou Monado avec le Flatpak."
+msgid "SteamVR is your OpenXR runtime, and the Flatpak sandbox cannot reach SteamVR, so games will not start. Use the Unknown Sources AppImage, tarball or your distribution's package with SteamVR, or use WiVRn or Monado with the Flatpak."
+msgstr "SteamVR est votre runtime OpenXR, et le bac à sable du Flatpak ne peut pas atteindre SteamVR : les jeux ne démarreront pas. Utilisez l'AppImage, l'archive tar ou le paquet de votre distribution d'Unknown Sources avec SteamVR, ou utilisez WiVRn ou Monado avec le Flatpak."
 
 msgid "OK"
 msgstr "OK"

@@ -147,7 +147,7 @@ std::string owned_package(Vdf &entry) {
   if (!tags || tags->type != 0)
     return {};
   bool ours = std::ranges::any_of(tags->children, [](const Vdf &n) {
-    return n.type == 1 && n.value == std::string("Venture\0", 8);
+    return n.type == 1 && (n.value == std::string("Unknown Sources\0", 16) || n.value == std::string("Venture\0", 8));
   });
   auto options = text(entry, "LaunchOptions");
   if (!ours || !options.starts_with("--launch "))
@@ -563,7 +563,7 @@ Result sync(const fs::path &root, const fs::path &executable,
     if (!field(entry, "tags")) {
       Vdf tags;
       tags.key = "tags";
-      put(tags, "0", "Venture");
+      put(tags, "0", "Unknown Sources");
       entry.children.push_back(tags);
     }
     for (auto kind : {"portrait", "hero", "logo", "header", "icon"}) {

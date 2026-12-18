@@ -2,9 +2,9 @@
 Name:           venture
 Version:        @VERSION@
 Release:        1
-Summary:        Play Meta Quest games on PC VR
+Summary:        Play Meta Quest games on PC VR (Unknown Sources, a Venture fork)
 License:        GPL-3.0-or-later
-URL:            https://github.com/DeliciousMeatPop/Venture-UnknownSourceEdition
+URL:            https://github.com/DeliciousMeatPop/Unknown-Sources
 ExclusiveArch:  x86_64
 # Everything beyond glibc and the desktop session is bundled in /opt/venture;
 # automatic dependency/provide scanning would export the bundled libraries.
@@ -20,7 +20,8 @@ Recommends:     libfontconfig.so.1()(64bit)
 %global __brp_check_rpaths %{nil}
 
 %description
-Venture runs Meta Quest games on a PC VR headset through OpenXR. Every library
+Unknown Sources, a fork of Venture by Villagers654, runs Meta Quest games on a
+PC VR headset through OpenXR. Every library
 it needs beyond glibc, the Vulkan loader and the desktop session is bundled in
 /opt/venture.
 

@@ -319,7 +319,7 @@ BlockOfCode::BlockOfCode(RunCodeCallbacks cb, JitStateInfo jsi, size_t total_cod
         std::array<u32, 4> leaf1{};
         Xbyak::util::Cpu{}.getCpuid(1, leaf1.data());
         if (!(leaf1[2] & (1u << 13)))
-            throw std::runtime_error("This CPU lacks CMPXCHG16B (CX16), which Venture's ARM translation requires.");
+            throw std::runtime_error("This CPU lacks CMPXCHG16B (CX16), which Unknown Sources' ARM translation requires.");
     }
     if (cold_region) {
         // Deferred handlers are slightly larger in total than the hot code they serve.

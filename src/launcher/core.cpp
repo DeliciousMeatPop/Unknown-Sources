@@ -1551,7 +1551,7 @@ static std::shared_ptr<FileLock> save_lock(const fs::path &data, const std::stri
     return std::make_shared<FileLock>(data / "locks" / ("game-" + package + ".lock"), false);
   } catch (...) {
     throw std::runtime_error("This game's saves are in use: another save import or export is still running, "
-                             "or the game is open in another Venture window.");
+                             "or the game is open in another Unknown Sources window.");
   }
 }
 Core::SaveImport Core::import_saves(std::string_view app_id, const fs::path &folder, std::string serial) {
@@ -1622,7 +1622,7 @@ void Core::export_saves_later(std::string_view app_id) {
                             n.kept ? std::format(" {} {} the headset would not back up {} left unchanged (see the log).",
                                                  n.kept, n.kept == 1 ? "file" : "files", n.kept == 1 ? "was" : "were")
                                    : "",
-                            n.removed ? std::format(" Removed {} {} from the headset that Venture's copy doesn't have.",
+                            n.removed ? std::format(" Removed {} {} from the headset that Unknown Sources' copy doesn't have.",
                                                     n.removed, n.removed == 1 ? "file" : "files")
                                       : "",
                             n.backup.empty() ? "" : " The headset's previous saves are kept in a backup.",
@@ -1795,7 +1795,7 @@ void Core::launch_game(std::string_view id, std::string_view requested,
         data_ / "locks" / ("game-" + install.plan.package + ".lock"), false);
   } catch (...) {
     launch_pending_.erase(game_id);
-    throw std::runtime_error("This game is already running in another Venture launcher.");
+    throw std::runtime_error("This game is already running in another Unknown Sources launcher.");
   }
   const auto app_id = game_id;
   // The runtime's account for saves and platform calls; "local" is none.
@@ -2331,7 +2331,7 @@ void Core::tick() {
         } else if (library::needed_device_attestation(r.log)) {
           auto entry = game(id);
           r.failure = "It requires Meta device attestation, which only a real Quest headset can provide, so it "
-                      "cannot run in Venture.";
+                      "cannot run in Unknown Sources.";
           error(std::format("{} closed: {}", entry ? entry->name : id, r.failure));
         } else if (auto dialog = library::game_dialog(r.log); !dialog.empty()) {
           auto entry = game(id);

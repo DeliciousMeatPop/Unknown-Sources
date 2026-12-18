@@ -20,7 +20,7 @@ struct Rule {
   // When one appears, the rest of its line (as written) is added to the cause.
   std::array<std::string_view, 2> detail{};
 };
-constexpr std::string_view kSendReport = "Send this report with an issue: the game needs a fix in Venture.";
+constexpr std::string_view kSendReport = "Send this report with an issue: the game needs a fix in Unknown Sources.";
 constexpr std::string_view kGpuAdvice =
     "Update the graphics driver and turn off overlays and capture tools (MangoHud, vkBasalt, OBS), then try again.";
 // Most specific first: the first rule that matches names the cause. Each
@@ -28,8 +28,8 @@ constexpr std::string_view kGpuAdvice =
 constexpr Rule kRules[] = {
     // posix/window_style.cpp video_unavailable_message().
     {{"needs a wayland session, and no wayland display was reachable"},
-     "Venture found no Wayland session to open its window in.",
-     "Log in to a Wayland desktop session (Venture does not use X11), then start Venture again."},
+     "Unknown Sources found no Wayland session to open its window in.",
+     "Log in to a Wayland desktop session (Unknown Sources does not use X11), then start Unknown Sources again."},
     // hle/ovrplatform/account_store.cpp: the game's process could not read the account.
     {{"meta session load failed stage=vault-session", "meta session load failed stage=vault-load",
       "meta session load failed stage=vault-index", "meta session load failed stage=empty-token"},
@@ -41,9 +41,9 @@ constexpr Rule kRules[] = {
      "The game needs a signed-in Meta account that owns it.",
      "Sign in with the account that owns the game, then start it again."},
     // xr/host_xr.cpp host_initialization_error().
-    {{"steamvr does not work with the venture flatpak"},
-     "SteamVR was the OpenXR runtime, and the Venture Flatpak cannot reach SteamVR.",
-     "Use the Venture AppImage, tarball or your distribution's package with SteamVR, or use WiVRn or Monado with "
+    {{"steamvr does not work with the unknown sources flatpak", "steamvr does not work with the venture flatpak"},
+     "SteamVR was the OpenXR runtime, and the Unknown Sources Flatpak cannot reach SteamVR.",
+     "Use the Unknown Sources AppImage, tarball or your distribution's package with SteamVR, or use WiVRn or Monado with "
      "the Flatpak."},
     // xr/host_xr.cpp: an implicit OpenXR API layer the loader could not load
     // failed the host instance (the loader's "Failed loading layer
@@ -52,7 +52,7 @@ constexpr Rule kRules[] = {
     {{"repair or uninstall the program that installed it", "failed loading layer information"},
      "An OpenXR API layer installed on this PC could not be loaded, and the VR runtime could not start with it.",
      "Repair or reinstall the program that installed the layer, or uninstall it so its leftover registration goes, "
-     "update Venture, then press Play again.",
+     "update Unknown Sources, then press Play again.",
      "could not create an instance",
      {"openxr api layer broken: "}},
     {{"your configured openxr runtime is unavailable", "xr_error_runtime_unavailable"},
@@ -70,7 +70,7 @@ constexpr Rule kRules[] = {
      "The VR runtime could not start a session; it is often still shutting down from an earlier one.",
      "Close your VR runtime completely and start it again, then press Play again."},
     {{"does not support vulkan (xr_khr_vulkan_enable2)"},
-     "The active OpenXR runtime does not support Vulkan, which Venture renders with.",
+     "The active OpenXR runtime does not support Vulkan, which Unknown Sources renders with.",
      "Update your VR runtime or switch to one with Vulkan support (SteamVR, WiVRn, Monado)."},
     {{"hmd result -35 (flat mode)", "xr_error_form_factor_unavailable"},
      "Your VR runtime had no headset connected.",
@@ -78,7 +78,7 @@ constexpr Rule kRules[] = {
     // xr/session.cpp session_failed(): the game ran on without its session.
     {{"the vr session could not be created: "},
      "The VR runtime did not create the game's VR session.",
-     "Update Venture and your graphics driver, close other VR tools and overlays (OpenXR Toolkit, other OpenXR "
+     "Update Unknown Sources and your graphics driver, close other VR tools and overlays (OpenXR Toolkit, other OpenXR "
      "layers), restart your VR runtime, then try again. If it keeps happening, send this report."},
     // runtime/main.cpp report_foreign_worker_exit(): 0xFFFFFFFF from outside,
     // with the run's host runtime from xr/host_xr.cpp's facts line. Virtual
@@ -92,7 +92,7 @@ constexpr Rule kRules[] = {
      "start SteamVR, then press Play. To stay on VDXR, leave SteamVR closed while the game runs.",
      "host runtime: virtualdesktopxr"},
     {{"status 0xffffffff outside venture's exit paths"},
-     "Another program closed the game (exit status 0xFFFFFFFF, a forced close from outside Venture). VR runtimes "
+     "Another program closed the game (exit status 0xFFFFFFFF, a forced close from outside Unknown Sources). VR runtimes "
      "do this to the games they run when they shut down or hand the headset to another runtime.",
      "Keep your VR runtime running while the game plays, and do not start or close another VR runtime meanwhile. "
      "If nothing like that happened, send this report with an issue."},
@@ -105,7 +105,7 @@ constexpr Rule kRules[] = {
     // the VR runtime's own crash afterwards (its streaming driver losing the device) is a consequence.
     {{"gpu page fault detected"},
      "The GPU read or wrote memory that was not mapped (a page fault) while the game was rendering.",
-     "This is most likely a bug in Venture or the game, not your driver. Send this report with an issue, and "
+     "This is most likely a bug in Unknown Sources or the game, not your driver. Send this report with an issue, and "
      "say if it happens at the same point every time. If SteamVR or another VR runtime also reports a crash, "
      "that probably came after this fault."},
     // hle/vulkan/vulkan.cpp, and the host's own device loss.
@@ -129,10 +129,10 @@ constexpr Rule kRules[] = {
      "The GPU ran out of memory.",
      "Close other programs that use the GPU or lower the resolution (Settings > Display), then try again."},
     {{"likely limit: jit code space"},
-     "Venture's store of translated game code could not grow.",
+     "Unknown Sources' store of translated game code could not grow.",
      "Close other large programs, then try again. If it keeps happening, send this report with an issue."},
     {{"likely limit: guest heap arena"},
-     "The game used up the memory area Venture gives it.", kSendReport},
+     "The game used up the memory area Unknown Sources gives it.", kSendReport},
     {{"likely limit: none near"},
      "A memory request was refused although no memory limit was near.",
      "Update the graphics driver, close other programs, then try again. If it keeps happening, send this report "
@@ -145,14 +145,14 @@ constexpr Rule kRules[] = {
      "Close other programs, then try again."},
     // runtime_failure(): a trap names the import or ABI adapter that is missing.
     {{"[hle] unimplemented ", "[a32-abi] unsupported "},
-     "The game called an Android function that Venture does not provide yet.", kSendReport},
+     "The game called an Android function that Unknown Sources does not provide yet.", kSendReport},
     // com/venture/runtime/AppMain.java: an uncaught Java exception closes the
     // app as on Android. Most are a framework class or method Venture lacks
     // (Pinball FX VR: PackageManager$PackageInfoFlags); a reinstall never helps.
     // java/app_launcher.cpp: the same on the game's Android main thread
     // (Ballrs: CameraManager$AvailabilityCallback while Unity starts).
     {{"[androidruntime] fatal exception: ", "android main thread stopped on an uncaught "},
-     "The game stopped on an uncaught Java exception, most often an Android class or method that Venture does not "
+     "The game stopped on an uncaught Java exception, most often an Android class or method that Unknown Sources does not "
      "provide yet.",
      kSendReport},
     {{"[libc] fatal signal ", "e [signal] guest tid "},
