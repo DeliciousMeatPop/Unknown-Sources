@@ -57,7 +57,7 @@ if(WIN32)
   target_compile_options(venture PRIVATE -fms-extensions)
   target_link_libraries(venture PRIVATE dwmapi)
   # The executable's icon (taskbar, Start menu, shortcuts) is this edition's own multi-size
-  # assets/venture.ico (16 to 256 px), copied as is; the upstream venture-make-icon rasterizer is not used.
+  # assets/venture.ico (16 to 256 px, the logo on the same tile as assets/venture-icon.svg), copied as is; the upstream venture-make-icon rasterizer is not used.
   set(VENTURE_ICON ${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/venture.ico)
   configure_file(${CMAKE_CURRENT_SOURCE_DIR}/assets/venture.ico ${VENTURE_ICON} COPYONLY)
   # Version info: the name Task Manager, Explorer and the taskbar show for venture.exe.

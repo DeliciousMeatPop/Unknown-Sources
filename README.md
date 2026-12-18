@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="docs/media/logo-unknown-source.svg" width="160" alt="Unknown Sources logo">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/unknown-sources.svg">
+  <img src="docs/media/unknown-sources-dark.svg" width="160" alt="Unknown Sources logo">
+</picture>
 
 # Unknown Sources
 

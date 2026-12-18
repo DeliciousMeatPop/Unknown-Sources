@@ -43,7 +43,8 @@ in_container() {  # IMAGE CMD... with $root and $out mounted at their own paths
 # Desktop integration files shared by every format.
 desktop_files() {  # DEST: share/{applications,icons,metainfo}
   install -Dm644 "$here/$id.desktop" "$1/applications/$id.desktop"
-  install -Dm644 "$root/src/launcher/assets/venture.svg" "$1/icons/hicolor/scalable/apps/$id.svg"
+  # The app icon is the logo on its dark tile, so it reads on light and dark docks.
+  install -Dm644 "$root/src/launcher/assets/venture-icon.svg" "$1/icons/hicolor/scalable/apps/$id.svg"
   install -d "$1/metainfo"
   sed "s/@VERSION@/$version/" "$here/$id.metainfo.xml" > "$1/metainfo/$id.metainfo.xml"
 }
