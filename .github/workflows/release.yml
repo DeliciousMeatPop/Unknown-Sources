@@ -23,8 +23,8 @@ concurrency:
   group: release-${{ github.ref_name }}
 
 jobs:
-  # Before building, see whether upstream Venture (Villagers654/Venture) has something this fork does not:
-  # a newer stable release, or new commits on its main. If it does, the run warns and the next job
+  # Before building, see whether upstream Venture (Villagers654/Venture) has a newer stable release than
+  # the one named in .github/upstream-synced.txt. If it does, the run warns and the next job
   # waits for your approval (Review deployments > Approve to build anyway, Reject to stop and merge first).
   # Setup, once: Settings > Environments > New environment "upstream-newer" > Required reviewers: you
   # (leave "Prevent self-review" off).
