@@ -595,7 +595,29 @@ struct Run {
   std::optional<Clock::time_point> started, ended;
   std::string result;
   bool failed = false;
+  // The game was hung when the run ended: a frame-stall snapshot with no frame
+  // after it (the same rule as library::runtime_failure). stall_seconds is how
+  // long it had drawn nothing when the snapshot was taken.
+  bool hung = false;
+  std::string stall_seconds;
+  // The game's own error line saying its online service refused the sign-in
+  // (H3VR2's BrainCloud: "Authentication failed: (Status=403, Code=40307, ...
+  // Token does not match user"). Empty when none was logged.
+  std::string online_rejection;
 };
+// A game error line about a refused online sign-in, or empty. Only error
+// lines count, and not this app's own AES-GCM message, which says
+// "authentication failed" about a secret, not a sign-in.
+std::string online_rejection(std::string_view line) {
+  const auto marker = line.find(" E [");
+  if (marker == std::string_view::npos || line.find("AES-GCM") != std::string_view::npos) return {};
+  if (line.find("uthentication failed") == std::string_view::npos &&
+      line.find("Token does not match user") == std::string_view::npos)
+    return {};
+  auto message = line.substr(marker + 3);
+  while (!message.empty() && (message.back() == '\r' || message.back() == ' ')) message.remove_suffix(1);
+  return std::string(message.substr(0, 240));
+}
 Run read_run(const fs::path &log, const fs::path &console) {
   Run run;
   const std::string text = tail_log(log, 4 << 20);
@@ -622,6 +644,14 @@ Run read_run(const fs::path &log, const fs::path &console) {
     if (auto at = line.find(terminal); at != std::string::npos && !exit)
       exit = std::atoi(line.c_str() + at + terminal.size());
     if (line.find(" E [runtime] ") != std::string::npos) runtime_error = true;
+    constexpr std::string_view no_frame = " E [startup-snapshot] No frame submitted for ";
+    if (auto at = line.find(no_frame); at != std::string::npos) {
+      run.hung = true;
+      const auto seconds = line.substr(at + no_frame.size());
+      run.stall_seconds = seconds.substr(0, seconds.find(' '));
+    }
+    if (line.find("[xr] Frames submitted=") != std::string::npos) run.hung = false, run.stall_seconds.clear();
+    if (run.online_rejection.empty()) run.online_rejection = online_rejection(line);
   }
   if (auto obb = library::missing_expansion(log); !obb.empty()) {
     run.result = std::format("closed: its install lacks the expansion file {}", obb);
@@ -638,6 +668,10 @@ Run read_run(const fs::path &log, const fs::path &console) {
   } else if (auto dialog = library::game_dialog(log); !dialog.empty() && !stopped) {
     run.result = std::format("closed after showing the message \"{}\"", dialog);
     run.failed = true;
+  } else if (stopped && run.hung) {
+    // A game that stopped drawing and was closed by hand froze; it did not crash.
+    run.result = std::format("stopped from Unknown Sources after the game stopped responding{} (exit code {})",
+                             run.stall_seconds.empty() ? "" : " (no new frame for " + run.stall_seconds + " s)", *exit);
   } else if (stopped) {
     run.result = std::format("stopped from Unknown Sources (exit code {})", *exit);
   } else if (exit && *exit == 0) {
@@ -1078,8 +1112,8 @@ fs::path write_debug_report(const DebugReport &request) {
   else if (request.game.empty()) out += std::format("Game: {}\n", package);
   else out += std::format("Game: {} ({})\n", request.game, package);
   // The issue bot (.github/scripts/issue_triage.py) reads this line: whether the game is set to dev identity.
+  bool dev = false;
   if (!request.app_id.empty()) {
-    bool dev = false;
     try {
       dev = library::Settings::load(request.data).dev_identity.contains(request.app_id);
     } catch (const std::exception &) {
@@ -1133,6 +1167,20 @@ fs::path write_debug_report(const DebugReport &request) {
                     "(Steam\\steamapps\\common\\SteamVR\\bin\\win64) and venture-runtime.exe to High performance, "
                     "restart SteamVR, then start the game again. With a Quest headset you can also make Meta "
                     "Horizon Link the OpenXR runtime instead of SteamVR.");
+  } else if (!run->failed && run->hung && dev && !run->online_rejection.empty()) {
+    // Dev identity has no real Meta account, so a store game's online service refuses the
+    // sign-in; H3VR2 then hangs loading a save tied to that account (issues #30, #39).
+    out += "The game froze: it stopped drawing and was closed by hand. Dev identity is on for it, and the game's "
+           "online service refused the sign-in, because dev identity has no real Meta account. Games that tie "
+           "saves or progress to their online account can hang waiting for it (H3VR2 freezes when loading a "
+           "save). The game logged:\n  " + run->online_rejection + "\n";
+    steps.push_back("Turn off dev identity for this game (its more menu in Unknown Sources), sign in with the Meta "
+                    "account that owns it, then start it again. Dev identity is for development builds and apps "
+                    "from outside the Meta store, not store games.");
+  } else if (!run->failed && run->hung) {
+    out += std::format("The game froze: it stopped drawing{} and was closed by hand. It did not crash.\n",
+                       run->stall_seconds.empty() ? "" : " (no new frame for " + run->stall_seconds + " s)");
+    steps.push_back("Send this report with an issue, and say what you were doing when it froze.");
   } else if (!run->failed) {
     out += "The last run did not fail. If the problem happened in an earlier run, start the game again, "
            "reproduce it, then send a new report.\n";
@@ -1181,6 +1229,14 @@ fs::path write_debug_report(const DebugReport &request) {
   } else {
     out += "No known failure signature: the errors below are the closest leads.\n";
     steps.push_back("Send this report with an issue.");
+  }
+  // Any other run with dev identity on whose online sign-in was refused: say so,
+  // whatever the cause above, since the game may misbehave without its account.
+  if (run && dev && !run->online_rejection.empty() && !(!run->failed && run->hung)) {
+    out += "Note: dev identity is on for this game and its online service refused the sign-in, because dev "
+           "identity has no real Meta account. Online features, and anything tied to them, may not work.\n";
+    steps.push_back("If this is a Meta store game, turn off dev identity for it and sign in with the Meta account "
+                    "that owns it.");
   }
   if (!steps.empty()) {
     out += "\n=== Next steps ===\n";

@@ -257,6 +257,77 @@ TEST_CASE("debug report: the game's overrides, effective settings and launch env
   fs::remove_all(data);
 }
 
+TEST_CASE("debug report: a frozen game, and dev identity refused by the game's online service") {
+  const auto data = fs::temp_directory_path() / ("venture-report-freeze-" + std::to_string(current_process_id()));
+  fs::remove_all(data);
+  fs::create_directories(data / "logs");
+  std::ofstream(data / "settings.json") << R"({"devIdentity": ["5678"]})";
+  const auto start = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()) - std::chrono::minutes(2);
+  // H3VR2 (issues #30, #39): BrainCloud refuses the dev identity user, then loading a save hangs.
+  constexpr std::string_view rejected =
+      "  3.000 4752 E [Unity] [OnlineServices] Authentication failed: (Status=403, Code=40307, "
+      "Error={\"status_message\":\"Processing exception (message): Token does not match user.\"})\n";
+  auto write_log = [&](std::string_view middle, std::string_view end) {
+    std::ofstream(data / "logs" / "runtime-com.example.game.log", std::ios::binary)
+        << std::format("  1.000 1 I [launch] Process started at {:%FT%TZ}\n", start) << middle
+        << "  5.000 9 I [xr] Frames submitted=600 xrEndFrame_errors=0\n"
+           "  6.000 4752 I [Unity] [Save] Switching active profile to 1.\n"
+           "  11.000 8 E [startup-snapshot] No frame submitted for 5 s while the game has focus; capturing thread "
+           "state\n"
+           "  11.000 8 E [startup-snapshot] guest tid=1 pc=0x0 lr=0x0 sp=0x100000274000\n"
+        << end;
+  };
+  auto report = [&](std::string app_id) {
+    auto file = write_debug_report({.data = data, .version = "9.9.9", .package = "com.example.game",
+                                    .app_id = std::move(app_id)});
+    std::ifstream in(file, std::ios::binary);
+    return std::string{std::istreambuf_iterator<char>(in), {}};
+  };
+  constexpr std::string_view stopped = "  90.000 1 I [launch] Exit code: 0 (stop requested)\n";
+
+  // Frozen, dev identity on, sign-in refused: dev identity is the cause.
+  write_log(rejected, stopped);
+  auto text = report("5678");
+  CHECK(text.find("Result: stopped from Unknown Sources after the game stopped responding (no new frame for 5 s) "
+                  "(exit code 0)") != std::string::npos);
+  CHECK(text.find("=== Likely cause ===\nThe game froze: it stopped drawing and was closed by hand. Dev identity is "
+                  "on for it") != std::string::npos);
+  CHECK(text.find("  [Unity] [OnlineServices] Authentication failed: (Status=403, Code=40307") != std::string::npos);
+  CHECK(text.find("- Turn off dev identity for this game") != std::string::npos);
+  CHECK(text.find("The last run did not fail.") == std::string::npos);
+  CHECK(text.find("Note: dev identity is on") == std::string::npos);
+
+  // The same freeze without dev identity: a freeze, nothing about dev identity.
+  text = report("1234");
+  CHECK(text.find("=== Likely cause ===\nThe game froze: it stopped drawing (no new frame for 5 s) and was closed "
+                  "by hand. It did not crash.") != std::string::npos);
+  CHECK(text.find("dev identity") == std::string::npos);
+
+  // Frames came back after the stall (a long load), then it was stopped: no freeze.
+  write_log(rejected, std::string("  20.000 9 I [xr] Frames submitted=900 xrEndFrame_errors=0\n") + std::string(stopped));
+  text = report("1234");
+  CHECK(text.find("Result: stopped from Unknown Sources (exit code 0)") != std::string::npos);
+  CHECK(text.find("The last run did not fail.") != std::string::npos);
+  CHECK(text.find("The game froze") == std::string::npos);
+
+  // A crash with dev identity on and a refused sign-in: the crash, plus a note.
+  write_log(rejected, "  12.000 4752 E [libc] Fatal signal 11 (SIGSEGV), code 1 in tid 2\n"
+                      "  12.100 1 I [launch] Exit code: 139\n");
+  text = report("5678");
+  CHECK(text.find("Result: The runtime stopped unexpectedly (exit code 139).") != std::string::npos);
+  CHECK(text.find("Note: dev identity is on for this game and its online service refused the sign-in") !=
+        std::string::npos);
+  CHECK(text.find("- If this is a Meta store game, turn off dev identity for it") != std::string::npos);
+
+  // This app's own AES-GCM error is not a sign-in refusal.
+  write_log("  3.000 1 E [secrets] AES-GCM authentication failed\n", stopped);
+  text = report("5678");
+  CHECK(text.find("=== Likely cause ===\nThe game froze: it stopped drawing (no new frame for 5 s)") !=
+        std::string::npos);
+  CHECK(text.find("Dev identity is on for it") == std::string::npos);
+  fs::remove_all(data);
+}
+
 TEST_CASE("debug report: the session timeline comes from the whole runtime log") {
   const auto data = fs::temp_directory_path() / ("venture-report-timeline-" + std::to_string(current_process_id()));
   fs::remove_all(data);
