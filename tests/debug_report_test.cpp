@@ -389,3 +389,50 @@ TEST_CASE("debug report: the session timeline comes from the whole runtime log")
         std::string::npos);
   fs::remove_all(data);
 }
+
+TEST_CASE("debug report: with no game asked for, the last one launched, whatever the file times say") {
+  const auto data = fs::temp_directory_path() / ("venture-report-last-" + std::to_string(current_process_id()));
+  fs::remove_all(data);
+  fs::create_directories(data / "logs");
+  const auto logs = data / "logs";
+  const auto write = [](const fs::path &file, std::string_view text) {
+    std::ofstream out(file, std::ios::binary);
+    out << text;
+  };
+  const auto report = [&] {
+    auto file = write_debug_report({.data = data, .version = "9.9.9"});
+    std::ifstream in(file, std::ios::binary);
+    return std::string{std::istreambuf_iterator<char>(in), {}};
+  };
+  write(logs / "runtime-com.example.tennis.log", "  1.000 1 I [launch] Process started\n");
+  write(logs / "runtime-com.example.golf.log", "  1.000 1 I [launch] Process started\n");
+  // The clock jumped back between the two runs: the older golf run's log looks the newer.
+  const auto now = fs::file_time_type::clock::now();
+  fs::last_write_time(logs / "runtime-com.example.tennis.log", now - std::chrono::hours(8));
+  fs::last_write_time(logs / "runtime-com.example.golf.log", now);
+
+  SUBCASE("no launch in launcher.log: the newest file") {
+    CHECK(last_launched_app(logs).empty());
+    CHECK(report().find("Game: com.example.golf\n") != std::string::npos);
+  }
+  SUBCASE("launcher.log's last launch wins, either way it was launched") {
+    write(logs / "launcher.log",
+          "  10.0 1 I [runtime] Launched Quest application com.example.golf using credential broker.\r\n"
+          "  20.0 1 I [runtime] Quest application com.example.golf exited with code 0.\r\n"
+          "  30.0 1 W [runtime] Launched com.example.tennis with DEV IDENTITY (no Meta account, entitlement not "
+          "checked).\r\n"
+          "  40.0 1 I [runtime] Quest application com.example.tennis exited with code 0.\r\n");
+    CHECK(last_launched_app(logs) == "com.example.tennis");
+    CHECK(report().find("Game: com.example.tennis\n") != std::string::npos);
+    write(logs / "launcher.log",
+          "  30.0 1 W [runtime] Launched com.example.tennis with DEV IDENTITY (no Meta account).\n"
+          "  50.0 1 I [runtime] Launched Quest application com.example.golf using credential broker.\n");
+    CHECK(last_launched_app(logs) == "com.example.golf");
+  }
+  SUBCASE("a last launch with no runtime log of its own: the newest file") {
+    write(logs / "launcher.log", "  10.0 1 I [runtime] Launched Quest application 1234567890 using credential broker.\n");
+    CHECK(last_launched_app(logs) == "1234567890");
+    CHECK(report().find("Game: com.example.golf\n") != std::string::npos);
+  }
+  fs::remove_all(data);
+}

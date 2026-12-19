@@ -1977,6 +1977,9 @@ void Core::launch_game(std::string_view id, std::string_view requested,
 }
 fs::path Core::save_debug_report(std::string_view app_id, std::string_view version) const {
   DebugReport request{.data = data_, .version = std::string(version)};
+  // No game asked for (Settings' button): the one launched last, so its own settings are shown too.
+  std::string last;
+  if (app_id.empty()) app_id = last = last_launched_app(data_ / "logs");
   // A game no longer installed falls back to the most recent launch.
   for (const auto &install : installs_)
     if (!app_id.empty() && install.id() == app_id) {
