@@ -979,6 +979,27 @@ std::string evidence_section(std::string &out, const Window &window, [[maybe_unu
 }
 } // namespace
 
+std::string last_launched_app(const fs::path &logs) {
+  const std::string text = tail_log(logs / "launcher.log", 256 << 10);
+  size_t end = text.size();
+  while (end > 0) {
+    const size_t newline = text.rfind('\n', end - 1);
+    const size_t begin = newline == std::string::npos ? 0 : newline + 1;
+    const std::string_view line(text.data() + begin, end - begin);
+    // The longer marker first: "] Launched " alone would read "Quest" as the id.
+    for (std::string_view marker : {"] Launched Quest application ", "] Launched "}) {
+      if (const auto at = line.find(marker); at != std::string_view::npos) {
+        auto id = line.substr(at + marker.size());
+        id = id.substr(0, id.find_first_of(" \r"));
+        if (!id.empty()) return std::string(id);
+        break;
+      }
+    }
+    end = newline == std::string::npos ? 0 : newline;
+  }
+  return {};
+}
+
 std::string redact(std::string text, const std::vector<std::string> &private_text) {
   struct Name {
     std::string text, replacement;
@@ -1087,8 +1108,13 @@ std::string redact(std::string text, const std::vector<std::string> &private_tex
 fs::path write_debug_report(const DebugReport &request) {
   const fs::path logs = request.data / "logs";
   std::error_code ec;
-  // The game: the one asked for, else the most recently written runtime log.
+  // The game: the one asked for, else the last one launched, else the most recently written
+  // runtime log. File times are the last resort: a clock that jumps back (time sync, a dual-boot
+  // PC reading the hardware clock as local time) makes an older run's log look the newest.
   std::string package = request.package;
+  if (package.empty())
+    if (auto last = last_launched_app(logs); !last.empty() && fs::exists(logs / ("runtime-" + last + ".log"), ec))
+      package = std::move(last);
   if (package.empty()) {
     // libstdc++'s file clock epoch is in 2174, so present times are negative.
     auto newest = fs::file_time_type::min();

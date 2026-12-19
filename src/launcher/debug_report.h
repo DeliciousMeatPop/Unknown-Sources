@@ -29,6 +29,9 @@ struct DebugReport {
 // The home folder, user and computer names, account details and anything
 // shaped like a token are removed; credentials and crash dumps are never read.
 fs::path write_debug_report(const DebugReport &request);
+// The id of the game launched last, from launcher.log's launch lines, which are in launch order
+// whatever the PC's clock did; empty when the log names none.
+std::string last_launched_app(const fs::path &logs);
 // Uploads a written report to the PrivateBin server as an encrypted paste that
 // expires after 30 days and returns its link (the key is only in the link).
 // Throws when it cannot.
