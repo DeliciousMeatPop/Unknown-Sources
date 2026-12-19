@@ -1,6 +1,10 @@
 # Checks bug reports for a debug report, labels them and comments with what the report says
 # (.github/scripts/issue_triage.py). Bug reports that still have no readable debug report a few
 # days after being labelled needs-logs are closed by the daily sweep.
+#
+# The guard job (.github/scripts/comment_guard.py) hides comments that try to get people to run
+# downloaded code (the "iex (irm ...)" malware posted on #29 and #40), labels the issue
+# suspicious-comment and asks the owner to review. Unhide from the comment's menu if it was fine.
 name: Issue triage
 
 on:
@@ -8,11 +12,13 @@ on:
     types: [opened, edited, reopened]
   issue_comment:
     types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
   schedule:
     - cron: "17 6 * * *"  # daily sweep of needs-logs issues
   workflow_dispatch:
   pull_request:
-    paths: [".github/scripts/issue_triage*.py", ".github/workflows/issue-triage.yml"]
+    paths: [".github/scripts/issue_triage*.py", ".github/scripts/comment_guard*.py", ".github/workflows/issue-triage.yml"]
 
 permissions:
   contents: read
@@ -31,12 +37,41 @@ jobs:
           python-version: "3.12"
       - run: pip install cryptography
       - run: python .github/scripts/issue_triage_test.py
+      - run: python .github/scripts/comment_guard_test.py
+
+  guard:
+    # Every comment and issue in this repository, pull request comments included.
+    if: >-
+      github.repository == 'DeliciousMeatPop/Unknown-Sources' &&
+      (github.event_name == 'issues' || github.event_name == 'issue_comment' ||
+       github.event_name == 'pull_request_review_comment')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: comment-guard-${{ github.event.comment.id || github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # Comment text is read by the script from the event file, never put on a command line.
+      - name: Check for malicious commands and links
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python .github/scripts/comment_guard.py event
 
   triage:
     # Only this repository, and never comments on pull requests.
     if: >-
       github.repository == 'DeliciousMeatPop/Unknown-Sources' &&
       github.event_name != 'pull_request' &&
+      github.event_name != 'pull_request_review_comment' &&
       !github.event.issue.pull_request
     runs-on: ubuntu-latest
     permissions:
