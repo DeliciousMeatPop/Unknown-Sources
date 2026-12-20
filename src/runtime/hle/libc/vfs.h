@@ -153,6 +153,10 @@ class File {
   // writable (an expansion entry) does so here.
   virtual int prepare_write() { return 0; }
   virtual int sync() { return -err::einval; }
+  // Access hints are optional. Leave read-ahead and eviction to the host.
+  virtual int advise(std::int64_t, std::int64_t length, int advice) {
+    return length < 0 || advice < 0 || advice > 5 ? -err::einval : 0;
+  }
   virtual int set_times(const Timespec*) { return -err::enotsup; }
   virtual int chmod(std::uint32_t) { return -err::enotsup; }
   virtual std::int64_t control(int, std::uint64_t) { return -err::einval; }
@@ -198,6 +202,10 @@ class FdTable {
   std::map<int, Entry> fds_;
 };
 std::int64_t fd_open(const char*, int flags, std::uint32_t mode = 0600, int dirfd = at_cwd);
+// A guest descriptor on a host file outside the guest's mounts that the
+// framework opened for the app (a document the person picked); `guest` names it
+// in /proc/self/fd. No path to it is mapped, so only the descriptor reaches it.
+std::int64_t fd_open_host(const std::filesystem::path& host, std::string guest, int flags);
 std::int64_t fd_read(int, void*, std::uint64_t);
 std::int64_t fd_write(int, const void*, std::uint64_t);
 std::int64_t fd_pread(int, void*, std::uint64_t, std::int64_t);

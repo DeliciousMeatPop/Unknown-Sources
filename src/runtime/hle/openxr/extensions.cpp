@@ -4,6 +4,8 @@
 #include "hle/openxr/passthrough.h"
 #include "xr/clock.h"
 #include "xr/display_override.h"
+#include "xr/performance_metrics.h"
+#include "xr/layer_resolution.h"
 #include "xr/queue.h"
 #include "gfx/gpu_device.h"
 #include <algorithm>
@@ -13,23 +15,7 @@
 
 namespace venture::hle::openxr {
 XrResult refresh_rate(XrSession handle, float *out) {
-  if (!out)
-    return XR_ERROR_VALIDATION_FAILURE;
-  std::lock_guard sl(session().mutex);
-  if (handle && host_xr().enabled_extensions.contains("XR_FB_display_refresh_rate")) {
-    float rate = 0;
-    auto result = host_call<PFN_xrGetDisplayRefreshRateFB, "xrGetDisplayRefreshRateFB">(handle, &rate);
-    // Before the host session runs it may not expose the mode yet. Keep the
-    // same shared fallback as Android until the first period is available.
-    if (XR_FAILED(result) && result != XR_ERROR_SESSION_NOT_RUNNING) return result;
-    if (XR_SUCCEEDED(result)) {
-      if (!std::isfinite(rate) || rate <= 0) return XR_ERROR_RUNTIME_FAILURE;
-      session().observe_display_period(std::int64_t(std::llround(1e9 / rate)),
-                                       xr::DisplayTiming::Source::host);
-    }
-  }
-  *out = session().display_timing.rate();
-  return XR_SUCCESS;
+  return venture::xr::display_refresh_rate(host_session(handle), out);
 }
 namespace guest {
 namespace {
@@ -99,65 +85,19 @@ XrResult xrGetRecommendedLayerResolutionMETA(XrSession handle,
   result = validate_chain(&header, false);
   if (XR_SUCCEEDED(result)) result = validate_chain(layer->next, false, layer->type, true);
   if (XR_FAILED(result)) return result;
-  std::vector<XrSwapchain> images;
-  float aspect = 0;
-  switch (layer->type) {
-    case XR_TYPE_COMPOSITION_LAYER_PROJECTION: {
-      const auto* projection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
-      if (projection->viewCount != 2 || !projection->views) return XR_ERROR_VALIDATION_FAILURE;
-      for (std::uint32_t i = 0; i < projection->viewCount; ++i) {
-        if (projection->views[i].type != XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW)
-          return XR_ERROR_VALIDATION_FAILURE;
-        images.push_back(projection->views[i].subImage.swapchain);
-      }
-      break;
-    }
-    case XR_TYPE_COMPOSITION_LAYER_QUAD: {
-      const auto* quad = reinterpret_cast<const XrCompositionLayerQuad*>(layer);
-      if (!(quad->size.width > 0) || !(quad->size.height > 0) ||
-          !std::isfinite(quad->size.width) || !std::isfinite(quad->size.height))
-        return XR_ERROR_VALIDATION_FAILURE;
-      aspect = quad->size.width / quad->size.height;
-      if (!(aspect > 0) || !std::isfinite(aspect)) return XR_ERROR_VALIDATION_FAILURE;
-      images.push_back(quad->subImage.swapchain);
-      break;
-    }
-    case XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR: {
-      const auto* cylinder = reinterpret_cast<const XrCompositionLayerCylinderKHR*>(layer);
-      aspect = cylinder->aspectRatio;
-      if (!(aspect > 0) || !std::isfinite(aspect)) return XR_ERROR_VALIDATION_FAILURE;
-      images.push_back(cylinder->subImage.swapchain);
-      break;
-    }
-    case XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR:
-      images.push_back(reinterpret_cast<const XrCompositionLayerEquirectKHR*>(layer)->subImage.swapchain);
-      aspect = 2;
-      break;
-    case XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR: {
-      const auto* sphere = reinterpret_cast<const XrCompositionLayerEquirect2KHR*>(layer);
-      aspect = sphere->centralHorizontalAngle / (sphere->upperVerticalAngle - sphere->lowerVerticalAngle);
-      if (!(aspect > 0) || !std::isfinite(aspect)) return XR_ERROR_VALIDATION_FAILURE;
-      images.push_back(sphere->subImage.swapchain);
-      break;
-    }
-    case XR_TYPE_COMPOSITION_LAYER_CUBE_KHR:
-      images.push_back(reinterpret_cast<const XrCompositionLayerCubeKHR*>(layer)->swapchain);
-      aspect = 1;
-      break;
-    default:
-      out->isValid = XR_FALSE;
-      out->recommendedImageDimensions = {0, 0};
-      return XR_SUCCESS;
+  xr::LayerResolution query;
+  result = query.inspect(layer);
+  if (XR_FAILED(result)) return result;
+  if (!query.count) {
+    query.recommend({}, out);
+    return XR_SUCCESS;
   }
-  bool unbounded = false;
-  std::uint32_t limit_width = UINT32_MAX, limit_height = UINT32_MAX;
-  for (auto image : images) {
-    if (!image) { unbounded = true; continue; }
+  for (auto image : query.swapchains()) {
+    if (!image) { query.unbounded = true; continue; }
     auto found = state().swapchains.find(image);
     if (found == state().swapchains.end() || state().objects.at({"XrSwapchain", key(image)}).parent != key(handle))
       return invalid(HandleField::swapchain, false, int(layer->type));
-    limit_width = std::min(limit_width, found->second.info.width);
-    limit_height = std::min(limit_height, found->second.info.height);
+    query.constrain(found->second.info.width, found->second.info.height);
   }
   // XR_META_recommended_layer_resolution permits a fixed quality recommendation.
   // Use the real runtime's stereo render target as the pixel budget, preserving
@@ -196,26 +136,7 @@ XrResult xrGetRecommendedLayerResolutionMETA(XrSession handle,
     fresh.max_height = properties.graphicsProperties.maxSwapchainImageHeight;
     budget = fresh;
   }
-  std::uint32_t width = budget.width, height = budget.height;
-  // A zero maximum is no limit (the Oculus PC runtime reports 0x0).
-  if (unbounded && budget.max_width && budget.max_height) {
-    limit_width = budget.max_width;
-    limit_height = budget.max_height;
-  }
-  if (aspect) {
-    // Keep the runtime's pixel budget rather than inventing per-title sizes.
-    const double pixels = double(width) * height;
-    const auto desired_width = std::sqrt(pixels * aspect);
-    const auto desired_height = std::sqrt(pixels / aspect);
-    const auto scale = std::min({1.0, limit_width / desired_width, limit_height / desired_height});
-    width = std::uint32_t(std::floor(desired_width * scale));
-    height = std::uint32_t(std::floor(desired_height * scale));
-  }
-  width = std::min(width, limit_width);
-  height = std::min(height, limit_height);
-  out->isValid = width && height ? XR_TRUE : XR_FALSE;
-  out->recommendedImageDimensions = out->isValid ? XrExtent2Di{std::int32_t(width), std::int32_t(height)}
-                                                : XrExtent2Di{0, 0};
+  query.recommend({budget.width, budget.height, budget.max_width, budget.max_height}, out);
   if (layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION && out->isValid)
     session_timeline::recommended_size(out->recommendedImageDimensions.width, out->recommendedImageDimensions.height);
   return XR_SUCCESS;
@@ -298,7 +219,7 @@ XrResult xrEnumerateColorSpacesFB(XrSession handle, std::uint32_t capacity, std:
   };
   if (host_xr().enabled_extensions.contains("XR_FB_color_space")) {
     auto result = host_call<PFN_xrEnumerateColorSpacesFB, "xrEnumerateColorSpacesFB">(
-        handle, capacity, count, out);
+        host_session(handle), capacity, count, out);
     if (XR_SUCCEEDED(result) || result == XR_ERROR_SIZE_INSUFFICIENT)
       report();
     return result;
@@ -317,7 +238,7 @@ XrResult xrSetColorSpaceFB(XrSession handle, XrColorSpaceFB color) {
   if (!enabled("XR_FB_color_space"))
     return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (host_xr().enabled_extensions.contains("XR_FB_color_space")) {
-    auto result = host_call<PFN_xrSetColorSpaceFB, "xrSetColorSpaceFB">(handle, color);
+    auto result = host_call<PFN_xrSetColorSpaceFB, "xrSetColorSpaceFB">(host_session(handle), color);
     if (XR_SUCCEEDED(result)) {
       if (!state().color_space_set_logged || state().color_space != color)
         log::info("xr", "xrSetColorSpaceFB color={} source=host", int(color));
@@ -398,13 +319,80 @@ XrResult xrPerfSettingsSetPerformanceLevelEXT(XrSession session, XrPerfSettingsD
     return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!valid_handle(session, "XrSession"))
     return XR_ERROR_HANDLE_INVALID;
-  if ((domain != XR_PERF_SETTINGS_DOMAIN_CPU_EXT && domain != XR_PERF_SETTINGS_DOMAIN_GPU_EXT) ||
-      (level != XR_PERF_SETTINGS_LEVEL_POWER_SAVINGS_EXT && level != XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT &&
-       level != XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT && level != XR_PERF_SETTINGS_LEVEL_BOOST_EXT))
-    return XR_ERROR_VALIDATION_FAILURE;
+  if (!venture::xr::valid_performance_hint(domain, level)) return XR_ERROR_VALIDATION_FAILURE;
   if (!host_xr().enabled_extensions.contains("XR_EXT_performance_settings"))
     return XR_SUCCESS;
-  return host_call<PFN_xrPerfSettingsSetPerformanceLevelEXT, "xrPerfSettingsSetPerformanceLevelEXT">(session, domain, level);
+  return host_call<PFN_xrPerfSettingsSetPerformanceLevelEXT, "xrPerfSettingsSetPerformanceLevelEXT">(host_session(session), domain, level);
+}
+// XR_META_performance_metrics goes to a host that has it. Quest's runtime
+// always does, so without one Venture answers: the counters Quest names, the
+// enabled state per session, and counters that hold no valid value (an empty
+// counterFlags, which the extension allows).
+namespace {
+using venture::xr::kPerformanceCounters;
+bool host_performance_metrics() { return host_xr().enabled_extensions.contains("XR_META_performance_metrics"); }
+}  // namespace
+XrResult xrEnumeratePerformanceMetricsCounterPathsMETA(XrInstance instance, std::uint32_t capacity,
+                                                       std::uint32_t* count, XrPath* paths) {
+  std::lock_guard lock(state().mutex);
+  if (!enabled("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  if (!valid_handle(instance, "XrInstance")) return XR_ERROR_HANDLE_INVALID;
+  if (!count || (capacity && !paths)) return XR_ERROR_VALIDATION_FAILURE;
+  if (host_performance_metrics())
+    return host_call<PFN_xrEnumeratePerformanceMetricsCounterPathsMETA, "xrEnumeratePerformanceMetricsCounterPathsMETA">(
+        instance, capacity, count, paths);
+  *count = static_cast<std::uint32_t>(std::size(kPerformanceCounters));
+  if (!capacity) return XR_SUCCESS;
+  if (capacity < std::size(kPerformanceCounters)) return XR_ERROR_SIZE_INSUFFICIENT;
+  for (std::size_t i = 0; i < std::size(kPerformanceCounters); ++i)
+    if (auto result = host_call<PFN_xrStringToPath, "xrStringToPath">(instance, kPerformanceCounters[i], &paths[i]);
+        XR_FAILED(result))
+      return result;
+  return XR_SUCCESS;
+}
+XrResult xrSetPerformanceMetricsStateMETA(XrSession session, const XrPerformanceMetricsStateMETA* metrics) {
+  std::lock_guard lock(state().mutex);
+  if (!enabled("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  if (!valid_handle(session, "XrSession")) return XR_ERROR_HANDLE_INVALID;
+  if (!metrics || XR_FAILED(validate_struct(metrics, XR_TYPE_PERFORMANCE_METRICS_STATE_META)))
+    return XR_ERROR_VALIDATION_FAILURE;
+  if (host_performance_metrics())
+    return host_call<PFN_xrSetPerformanceMetricsStateMETA, "xrSetPerformanceMetricsStateMETA">(host_session(session), metrics);
+  state().performance_metrics[session] = metrics->enabled == XR_TRUE;
+  return XR_SUCCESS;
+}
+XrResult xrGetPerformanceMetricsStateMETA(XrSession session, XrPerformanceMetricsStateMETA* metrics) {
+  std::lock_guard lock(state().mutex);
+  if (!enabled("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  if (!valid_handle(session, "XrSession")) return XR_ERROR_HANDLE_INVALID;
+  if (!metrics || XR_FAILED(validate_struct(metrics, XR_TYPE_PERFORMANCE_METRICS_STATE_META)))
+    return XR_ERROR_VALIDATION_FAILURE;
+  if (host_performance_metrics())
+    return host_call<PFN_xrGetPerformanceMetricsStateMETA, "xrGetPerformanceMetricsStateMETA">(host_session(session), metrics);
+  auto it = state().performance_metrics.find(session);
+  metrics->enabled = it != state().performance_metrics.end() && it->second ? XR_TRUE : XR_FALSE;
+  return XR_SUCCESS;
+}
+XrResult xrQueryPerformanceMetricsCounterMETA(XrSession session, XrPath path, XrPerformanceMetricsCounterMETA* counter) {
+  std::lock_guard lock(state().mutex);
+  if (!enabled("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  if (!valid_handle(session, "XrSession")) return XR_ERROR_HANDLE_INVALID;
+  if (!counter || XR_FAILED(validate_struct(counter, XR_TYPE_PERFORMANCE_METRICS_COUNTER_META)))
+    return XR_ERROR_VALIDATION_FAILURE;
+  if (host_performance_metrics())
+    return host_call<PFN_xrQueryPerformanceMetricsCounterMETA, "xrQueryPerformanceMetricsCounterMETA">(host_session(session), path, counter);
+  auto it = state().performance_metrics.find(session);
+  if (it == state().performance_metrics.end() || !it->second) return XR_ERROR_VALIDATION_FAILURE;
+  bool known = false;
+  for (const char* name : kPerformanceCounters) {
+    XrPath candidate = XR_NULL_PATH;
+    if (XR_SUCCEEDED((host_call<PFN_xrStringToPath, "xrStringToPath">(host_xr().instance, name, &candidate))) &&
+        candidate == path)
+      known = true;
+  }
+  if (!known) return XR_ERROR_PATH_UNSUPPORTED;
+  venture::xr::unavailable_counter(*counter);
+  return XR_SUCCESS;
 }
 XrResult xrUpdateSwapchainFB(XrSwapchain handle, const XrSwapchainStateBaseHeaderFB *header) {
   std::lock_guard lock(state().mutex);
@@ -438,6 +426,8 @@ XrResult xrUpdateSwapchainFB(XrSwapchain handle, const XrSwapchainStateBaseHeade
         HostQueueLock host_queue(session().uses_shared_gpu);
         result = host_queue ? (it->second.host_handle ? update_host_sampler(it->second.host_handle, sampler)
                                                     : XR_SUCCESS) : XR_ERROR_RUNTIME_FAILURE;
+        if (XR_SUCCEEDED(result) && it->second.direct_handle)
+          result = update_host_sampler(it->second.direct_handle, sampler);
       }
       if (XR_FAILED(result)) {
         if (gl && xr_images())
@@ -463,6 +453,10 @@ XrResult xrUpdateSwapchainFB(XrSwapchain handle, const XrSwapchainStateBaseHeade
     return XR_ERROR_VALIDATION_FAILURE;
   it->second.profile = f->profile;
   it->second.foveation_flags = f->flags;
+  // The level Venture's foveation uses for this chain (gfx/foveation_vulkan.h);
+  // it stays when the profile is destroyed. A null profile is no request.
+  if (f->profile) it->second.foveation_requested = *state().foveation.at(f->profile);
+  else it->second.foveation_requested = {};
   return XR_SUCCESS;
 }
 XrResult xrGetSwapchainStateFB(XrSwapchain handle, XrSwapchainStateBaseHeaderFB *header) {

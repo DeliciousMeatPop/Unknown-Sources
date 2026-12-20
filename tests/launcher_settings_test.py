@@ -1,6 +1,7 @@
 """Exercise the real settings command in fresh processes, without accounts/devices."""
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -21,7 +22,8 @@ with tempfile.TemporaryDirectory(prefix="venture-settings-cli-") as temporary:
     def run(*args):
         return command("settings", *args)
     assert run()["passthrough"] is True  # on by default
-    assert run()["mirror"] == "cropped" and run()["mirror-eye"] == "left"
+    frame = sys.platform == "linux" and platform.machine() == "aarch64"
+    assert run()["mirror"] == ("off" if frame else "cropped") and run()["mirror-eye"] == "left"
     run("set", "mirror-eye", "right")
     run("set", "mirror", "full")
     assert run()["mirror"] == "full" and run()["mirror-eye"] == "right"
@@ -75,6 +77,21 @@ with tempfile.TemporaryDirectory(prefix="venture-settings-cli-") as temporary:
     (root / "settings.json").write_text(json.dumps(settings))
     assert launched_pc_audio() == "on"
     env.pop("VENTURE_PC_AUDIO")
+    # VENTURE_STATS_OVERLAY reaches the runtime: off by default, the global choice, then a game's own.
+    def launched_overlay():
+        env["VENTURE_STATS_OVERLAY"] = "inherited"  # the launcher's value wins
+        result = command("play", "org.venture.passthrough", "--as", "local")
+        assert result["exitCode"] == 0, result
+        return json.loads((install / "launch-options.json").read_text())["overlay"]
+    assert launched_overlay() == "off"
+    run("set", "overlay", "on")
+    assert launched_overlay() == "on"
+    run("set", "overlay", "off")
+    settings = json.loads((root / "settings.json").read_text())
+    settings["gameDisplay"] = {"org.venture.passthrough": {"overlay": "on"}}
+    (root / "settings.json").write_text(json.dumps(settings))
+    assert launched_overlay() == "on"
+    env.pop("VENTURE_STATS_OVERLAY")
     # VENTURE_TEXTURE_COMPRESSION(_THRESHOLD) reach the runtime: the global choice, then a
     # game's own over it. Always is the runtime's default and sets neither.
     env.pop("VENTURE_TEXTURE_COMPRESSION", None)
@@ -99,6 +116,19 @@ with tempfile.TemporaryDirectory(prefix="venture-settings-cli-") as temporary:
     assert launched_textures(1, 50, {"pcAudio": "on"}) == ("auto", "50")
     settings = json.loads((root / "settings.json").read_text())
     assert settings["textureCompression"] == 1 and settings["textureCompressionThreshold"] == 50
+    # A one-shot launch must finish its backup before the CLI exits.
+    saves = root / "data/users/local/org.venture.passthrough/files"
+    saves.mkdir(parents=True, exist_ok=True)
+    (saves / "slot").write_text("first")
+    backups = root / "data/save-backups/local/org.venture.passthrough"
+    assert not backups.exists()
+    settings["saveBackupDays"] = {"local/org.venture.passthrough": 1}
+    (root / "settings.json").write_text(json.dumps(settings))
+    command("play", "org.venture.passthrough", "--as", "local")
+    (saves / "slot").write_text("second")
+    command("play", "org.venture.passthrough", "--as", "local")
+    copies = list(backups.glob("* automatic/private/files/slot"))
+    assert len(copies) == 1 and copies[0].read_text() == "first"
     run("set", "steam-frame-passthrough", "on")  # legacy command remains usable
     assert run()["passthrough"] is True
-print("PASS saved mixed reality, PC audio and texture compression settings and actual launcher-to-child environment")
+print("PASS saved mixed reality, PC audio, performance overlay and texture compression settings and actual launcher-to-child environment")

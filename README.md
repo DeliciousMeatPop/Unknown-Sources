@@ -47,16 +47,22 @@ Thank you, Villagers654, for building something this ambitious, this fast and th
 
 These are upstream Venture's results. Unknown Sources runs the same emulator, so they apply here too.
 
-- **Fast.** Venture is by far the fastest way to play Quest games on PC, with steady frame times.
-- **Compatible.** Runs all 25 games tested; see the [upstream compatibility wiki](https://github.com/Villagers654/Venture/wiki/Compatibility). The next best runs 7.
+- **Fast.** Venture had the highest average fps and 1% lows in all seven games we compared.
+- **Compatible.** Over 100 Quest games are confirmed playable on PC.
 - **Straight to your hardware.** Every game runs as an ordinary PC process that renders on your GPU and talks to your headset through OpenXR.
 - **Simple.** Sign in with Meta, install, press Play. Your games can show up in your Steam library too.
 
-<img src="docs/media/perf.jpg" alt="Average fps in seven games: Venture is faster in every one">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/perf-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/perf-light.png">
+  <img src="docs/media/perf-light.png" width="100%" alt="Average fps in seven games: Venture is faster in every one">
+</picture>
 
-<img src="docs/media/lows.jpg" alt="1% low fps in seven games: Venture is faster in every one">
-
-<img src="docs/media/compat.jpg" alt="Venture runs all 25 games tested; the next best runs 7">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/lows-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/lows-light.png">
+  <img src="docs/media/lows-light.png" width="100%" alt="1% low fps in seven games: Venture is faster in every one">
+</picture>
 
 ## What's different in this fork
 
@@ -74,8 +80,8 @@ Dev identity is for developers and for software that isn't sold through the Meta
 
 1. Download `Venture-windows64-setup.exe` (the file keeps upstream's name; it installs Unknown Sources) from [Releases](https://github.com/DeliciousMeatPop/Unknown-Sources/releases/latest) and run it.
    On Linux, install the package for your distribution (`.deb`, `.rpm`, AUR `venture-bin`, AppImage or Flatpak), or extract the `.tar.gz` anywhere.
-2. Start Unknown Sources and choose **Sign in with Meta** and use the account that owns your Quest games.
-   If Meta's sign-in window doesn't open, or you'd rather use your own browser, choose **Sign in manually** under it.
+2. Start Unknown Sources, choose **Sign in with Meta** and use the account that owns your Quest games.
+   Let your browser open Unknown Sources, or paste the `oculus://` address it shows into Unknown Sources.
 3. Pick a game in your library and choose **Install**.
 4. Start your headset's runtime, then choose **Play**.
 
@@ -139,8 +145,15 @@ It's built on other people's work, and we're grateful for it. Code from these pr
 | [0BSD](LICENSES/0BSD.txt) | [Dynarmic](https://github.com/merryhime/dynarmic), by merryhime (MerryMage) and its contributors |
 | [MIT](LICENSES/MIT.txt) | [musl](https://musl.libc.org/), by Rich Felker et al. |
 | [LGPL-2.1](LICENSES/LGPL-2.1.txt) | [FFmpeg](https://ffmpeg.org/), by the FFmpeg developers |
+| [BSD-2-Clause](LICENSES/dav1d.txt) | [dav1d](https://code.videolan.org/videolan/dav1d), by VideoLAN and the dav1d authors, built into FFmpeg for AV1 software decoding |
+| [MIT](LICENSES/nv-codec-headers.txt) | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers), used by FFmpeg for NVIDIA hardware decoding |
+| [MIT](LICENSES/libva.txt) | [libva](https://github.com/intel/libva) headers for Linux hardware decoding |
+| [Apache-2.0](LICENSES/Apache-2.0.txt) | [layoutlib](https://developer.android.com/studio), from the Android Open Source Project (Android Studio's layout renderer), with the [Android framework](https://source.android.com/) code it is built from |
+| [BSD-3-Clause](LICENSES/BSD-3-Clause.txt) | [Skia](https://skia.org/), by Google and the Skia authors, inside layoutlib's native library (its other components' licenses ship beside it in `layoutlib/licenses`) |
 
-Thank you to the Eden Emulator Project, whose Dynarmic fork Venture's JIT is built on; to merryhime and everyone who has worked on Dynarmic, which made a fast, accurate ARM JIT possible; and to the emulator projects it grew up with and borrows from, yuzu, Citra and Dolphin (Gekko). Thank you also to AXRB for pioneering Quest emulation on PC VR.
+Thanks to the Eden and Dynarmic contributors, yuzu, Citra, Dolphin and the Android Open Source Project. Thanks also to AXRB for pioneering Quest emulation on PC VR.
+
+Thank you to [SignPath.io](https://about.signpath.io/) and the [SignPath Foundation](https://signpath.org/) for providing free code signing for Venture’s Windows releases. [Code signing policy](https://venture-emu.org/code-signing/)
 
 Venture is built by Villagers654 and its contributors. Unknown Sources, the fork, is maintained by DeliciousMeatPop and is not endorsed by the Venture project. Neither is affiliated with Meta; see [DISCLAIMER.md](DISCLAIMER.md).
 

@@ -4,6 +4,7 @@
 #include "file_io_trace.h"
 #include "system_fonts.h"
 #include "common/log.h"
+#include "platform/cpu_affinity.h"
 #include "core/process_paths.h"
 #include "core/process_image.h"
 #include <algorithm>
@@ -17,6 +18,13 @@ namespace venture::hle::libc {
 namespace {
 std::mutex cwd_mutex;
 std::string current_directory = "/";
+// EOS's bundled OpenSSL uses build-time verification paths under a home
+// directory. Match their suffixes so no personal build path is embedded.
+constexpr std::string_view openssl_ca_file_suffix =
+    "/epic/openssl_for_ios_and_android/output/android/openssl-arm64-v8a/ssl/cert.pem";
+constexpr std::string_view openssl_ca_directory_suffix =
+    "/epic/openssl_for_ios_and_android/output/android/openssl-arm64-v8a/ssl/certs";
+constexpr std::string_view android_ca_directory = "/system/etc/security/cacerts";
 bool below(std::string_view p, std::string_view root) {
   return p == root || (p.starts_with(root) && p.size() > root.size() && p[root.size()] == '/');
 }
@@ -140,7 +148,13 @@ class VirtualDirectory final : public File {
   std::int64_t position_ = 0;
 };
 }  // namespace
-std::uint32_t cpu_count() { return std::clamp(std::thread::hardware_concurrency(), 1u, 8u); }
+// The CPUs the process may use, as the guest's CPU count: a game sizes its worker
+// pools from it, and on a Steam Frame (five of eight CPUs) eight guest CPUs put
+// H3VR2's job workers in the run queue 75-85% of the time they were runnable.
+std::uint32_t cpu_count() {
+  static const unsigned count = std::clamp(platform::usable_cpu_count(), 1u, 8u);
+  return count;
+}
 std::string cwd() {
   std::lock_guard lock(cwd_mutex);
   return current_directory;
@@ -238,7 +252,51 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
     return true;
   };
   bool mapped = false;
-  if (p == c.guest_apk_path()) {
+  // The runtime writes a PEM bundle and OpenSSL hashed CA directory from the
+  // JDK roots. Native TLS (EOS RTC WebSockets) uses them through SSL_CERT_FILE
+  // or its compiled-in OpenSSL paths, otherwise certificate checks fail.
+  auto map_ca_directory = [&](std::string_view prefix, bool suffix) {
+    if (c.guest_cache_dir.empty()) return false;
+    std::string_view rest;
+    if (suffix) {
+      const auto pos = p.find(prefix);
+      if (pos == std::string_view::npos) return false;
+      const auto end = pos + prefix.size();
+      if (end < p.size()) {
+        if (p[end] != '/') return false;
+        rest = std::string_view(p.data() + end + 1, p.size() - end - 1);
+      }
+    } else {
+      if (!below(p, prefix)) return false;
+      if (p.size() > prefix.size()) {
+        rest = std::string_view(p.data() + prefix.size() + 1,
+                                p.size() - prefix.size() - 1);
+      }
+    }
+    out->root = c.guest_cache_dir / "venture-native-cacerts";
+    out->host = out->root;
+    if (!rest.empty()) {
+      for (std::size_t start = 0; start <= rest.size();) {
+        const auto end = std::min(rest.find('/', start), rest.size());
+        out->host /= paths::from_utf8(paths::host_name(rest.substr(start, end - start)));
+        start = end + 1;
+      }
+    }
+    out->readonly = true;
+    return true;
+  };
+  if (p.ends_with(openssl_ca_file_suffix) && !c.guest_cache_dir.empty()) {
+    out->root = c.guest_cache_dir;
+    out->host = c.guest_cache_dir / "venture-ca-bundle.pem";
+    out->readonly = true;
+    mapped = true;
+  }
+  if (!mapped) mapped = map_ca_directory(android_ca_directory, false) ||
+                        map_ca_directory(openssl_ca_directory_suffix, true);
+  // A folder the person picked, mounted as a removable volume (/storage/<id>).
+  for (const auto& [host, guest] : *document_roots::snapshot())
+    if (!mapped) mapped = map(guest, host, false);
+  if (!mapped && p == c.guest_apk_path()) {
     out->root = c.apk.parent_path();
     out->host = c.apk;
     out->readonly = true;
@@ -513,6 +571,21 @@ std::int64_t fd_open(const char* path, int flags, std::uint32_t mode, int dirfd)
   f->flags = flags & ~(o_cloexec | 0100 | 0200 | 01000);
   f->path = m.guest;
   const auto fd = FdTable::get().insert(f, 0, flags & o_cloexec);
+  if (file_io_trace::enabled) file_io_trace::opened(m.guest, flags, fd);
+  return fd;
+}
+std::int64_t fd_open_host(const std::filesystem::path& host, std::string guest, int flags) {
+  if ((flags & 3) == 3 || (flags & (0100 | 0200 | 01000))) return -err::einval;
+  MappedPath m;
+  m.guest = std::move(guest);
+  m.host = host;
+  m.root = host.parent_path();
+  int r = 0;
+  auto f = host::open(m, flags, 0600, &r);
+  if (!f) return r;
+  f->flags = flags & ~o_cloexec;
+  f->path = m.guest;
+  const auto fd = FdTable::get().insert(f, 0, false);
   if (file_io_trace::enabled) file_io_trace::opened(m.guest, flags, fd);
   return fd;
 }

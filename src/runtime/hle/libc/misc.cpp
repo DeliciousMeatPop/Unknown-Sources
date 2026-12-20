@@ -9,10 +9,12 @@
 
 #include "common/log.h"
 #include "core/libc_lifecycle.h"
+#include "core/linker.h"
 #include "core/process.h"
 #include "core/shutdown_trace.h"
 #include "core/guest_storage.h"
 #include "core/signals.h"
+#include "core/thread_api.h"
 #include "hle/libc/libc_a.h"
 #include "abi32.h"
 #include "platform/libc_host.h"
@@ -49,12 +51,13 @@ struct Property {
 const std::map<std::string, Property>& properties() {
   static const auto all = [] {
     const auto& device = *process_config().device_identity;
+    const auto product = android_product(device);
     std::map<std::string, std::string> defaults = {
-        {"ro.product.manufacturer", "Oculus"},
-        {"ro.product.model", std::string(device.model)},
-        {"ro.product.brand", "oculus"},
-        {"ro.product.device", std::string(device.device)},
-        {"ro.product.name", std::string(device.device)},
+        {"ro.product.manufacturer", std::string(product.manufacturer)},
+        {"ro.product.model", std::string(product.model)},
+        {"ro.product.brand", std::string(product.brand)},
+        {"ro.product.device", std::string(product.device)},
+        {"ro.product.name", std::string(product.name)},
         {"ro.product.board", std::string(device.device)},
         {"ro.hardware", std::string(device.device)},
         {"ro.build.version.sdk", std::to_string(process_config().sdk_level)},
@@ -195,6 +198,7 @@ int sigrtmax() { return 64; }
 struct Destructor {
   GuestAddr function, arg, dso;
   bool no_arg = false;
+  Library* retained = nullptr;  // thread destructors: the DSO kept loaded until it runs
 };
 std::mutex exit_mutex;
 std::vector<Destructor> exit_handlers;
@@ -244,10 +248,40 @@ void finalize(GuestThread& thread, GuestAddr dso) {
   }
 }
 void cxa_finalize_impl(CallContext& c, GuestAddr dso) { finalize(c.thread(), dso); }
+// C11 quick_exit: its own handler list, run newest first, then _Exit (no
+// atexit handlers, no stdio flush), as bionic does.
+std::vector<GuestAddr> quick_exit_handlers;
+int at_quick_exit_impl(GuestAddr f) {
+  std::lock_guard lock(exit_mutex);
+  try {
+    quick_exit_handlers.push_back(f);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    set_error(err::kENOMEM);
+    return -1;
+  }
+}
+void quick_exit_impl(CallContext& c, int status) {
+  for (;;) {
+    GuestAddr f = 0;
+    {
+      std::lock_guard lock(exit_mutex);
+      if (quick_exit_handlers.empty()) break;
+      f = quick_exit_handlers.back();
+      quick_exit_handlers.pop_back();
+    }
+    c.thread().call(f, {});
+  }
+  threads::exit_process(c.thread(), status);
+}
 int cxa_thread_atexit_impl(GuestAddr f, GuestAddr arg, GuestAddr dso) {
   shutdown_trace::trace_destructor("__cxa_thread_atexit register", f, dso);
   try {
     thread_handlers().push_back({f, arg, dso});
+    // As bionic: the destructor's library stays loaded until the thread runs it,
+    // so dlclose before the thread exits (LiteRT's GPU accelerator in 4XVR)
+    // leaves its code mapped.
+    thread_handlers().back().retained = dso ? Linker::get().retain_thread_dtor(dso) : nullptr;
     return 0;
   } catch (const std::bad_alloc&) {
     set_error(err::kENOMEM);
@@ -275,6 +309,7 @@ void register_misc(HleLibrary& lib) {
     abi32::adapt<&cxa_thread_atexit_impl>("__cxa_thread_atexit");
     abi32::adapt<&cxa_thread_atexit_impl>("__cxa_thread_atexit_impl");
     abi32::adapt<&atexit_impl>("atexit");
+    abi32::adapt<&at_quick_exit_impl>("at_quick_exit");
     abi32::adapt<&register_atfork_impl>("__register_atfork");
     abi32::adapt<&property_find32>("__system_property_find");
     abi32::adapt<&property_read32>("__system_property_read");
@@ -290,6 +325,12 @@ void register_misc(HleLibrary& lib) {
   if (process_config().isa() == GuestIsa::a32) {
     auto guard32 = static_cast<std::uint32_t>(stack_guard);
     lib.add_data("__stack_chk_guard", low_data(std::as_bytes(std::span(&guard32, 1))));
+    // 32-bit bionic exports the page size and its shift as data (libc.map.txt
+    // "arm x86 mips"): old NDKs' PAGE_SIZE read __page_size. Gear VR Unity games
+    // import it, and an unresolved data import fails the library's load.
+    static constexpr std::uint32_t page_size = 4096, page_shift = 12;
+    lib.add_data("__page_size", low_data(std::as_bytes(std::span(&page_size, 1))));
+    lib.add_data("__page_shift", low_data(std::as_bytes(std::span(&page_shift, 1))));
   } else
     lib.add_data("__stack_chk_guard", h2g(&stack_guard));
 #define B(n, f) bind<&f>(lib, n)
@@ -314,6 +355,8 @@ void register_misc(HleLibrary& lib) {
   B("__cxa_finalize", cxa_finalize_impl);
   if (process_config().isa() == GuestIsa::a32) B("__aeabi_atexit", aeabi_atexit_impl);
   B("atexit", atexit_impl);
+  B("at_quick_exit", at_quick_exit_impl);
+  B("quick_exit", quick_exit_impl);
   B("__cxa_thread_atexit_impl", cxa_thread_atexit_impl);
   B("__cxa_thread_atexit", cxa_thread_atexit_impl);
   B("__register_atfork", register_atfork_impl);
@@ -325,6 +368,7 @@ void run_thread_destructors(GuestThread& t) {
     thread_handlers().pop_back();
     shutdown_trace::trace_destructor("thread exit invoke", d.function, d.dso);
     t.call(d.function, {d.arg});
+    if (d.retained) Linker::get().release_thread_dtor(d.retained);
   }
 }
 void run_exit_destructors(GuestThread& t) { finalize(t, 0); }

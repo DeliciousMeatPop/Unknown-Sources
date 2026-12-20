@@ -1,16 +1,20 @@
 #include "common/library/library.h"
 #include "common/environment.h"
+#include "common/injected_modules.h"
 #include "common/log.h"
 #include "common/saves_migration.h"
 #include "common/file_ops.h"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 #include <deque>
 #include <format>
 #include <fstream>
 #include <mutex>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 namespace venture::library {
 std::vector<std::string> install_problems(const fs::path &directory, const meta::Plan &plan) {
@@ -31,8 +35,23 @@ std::vector<std::string> install_problems(const fs::path &directory, const meta:
     auto n = fs::file_size(target, ec);
     if (ec || !n)
       out.push_back(f.name + " is empty");
-    else if (f.size && f.size != n)
+    else if (f.size && f.size != n && !replaced_file(f, n))
       out.push_back(std::format("{} has {} bytes, the manifest says {}", f.name, n, f.size));
+  }
+  return out;
+}
+bool replaced_file(const meta::File &file, uint64_t size) {
+  return file.base() && file.kind != "apk" && size && file.size && size != file.size;
+}
+std::vector<std::string> replaced_files(const fs::path &directory, const meta::Plan &plan) {
+  std::vector<std::string> out;
+  for (auto &f : plan.files) {
+    auto target = directory / paths::from_utf8(f.name);
+    std::error_code ec;
+    if (!paths::within(directory, target) || !fs::is_regular_file(target, ec)) continue;
+    const auto n = fs::file_size(target, ec);
+    if (!ec && replaced_file(f, n))
+      out.push_back(std::format("{} was replaced ({} bytes; the store's file has {})", f.name, n, f.size));
   }
   return out;
 }
@@ -126,7 +145,9 @@ std::vector<Install> scan(const fs::path &root, bool* authoritative) {
           }
           auto n = fs::file_size(target);
           install.bytes += n;
-          if (!n || (f.size && f.size != n))
+          if (replaced_file(f, n))
+            install.replaced.push_back(f.name);
+          else if (!n || (f.size && f.size != n))
             install.complete = false;
         }
         // Say once why an install counts as partly downloaded: a file that
@@ -200,6 +221,11 @@ void merge(std::vector<meta::Game> &games, const meta::Snapshot &s,
       g.live_id = known(&meta::Game::live_id);
       g.live_version_code = known(&meta::Game::live_version_code);
     }
+    // Trial grants Meta did not list this time stay as this account knew them.
+    if (!s.trials_known && found != games.end()) {
+      g.trial_seconds = found->trial_seconds;
+      g.trial_expires = found->trial_expires;
+    }
     if (found == games.end())
       games.push_back(g);
     else {
@@ -239,6 +265,8 @@ std::vector<meta::Game> load(const fs::path &file) {
     g.owned = field(r, "owned") == true;
     g.system = field(r, "system") == true;
     g.recent = number(r, "recent");
+    g.trial_seconds = std::uint32_t(std::min<std::uint64_t>(number(r, "trialSeconds"), UINT32_MAX));
+    g.trial_expires = number(r, "trialExpires");
     // Artwork itself lives in cache/art/<id>.image. Never persist expiring
     // signed URLs.
     games.push_back(std::move(g));
@@ -259,7 +287,9 @@ void save(const fs::path &file, const std::vector<meta::Game> &games) {
                     {"owned", g.owned},
                     {"system", g.system},
                     {"accountId", g.ownership_account},
-                    {"recent", g.recent}});
+                    {"recent", g.recent},
+                    {"trialSeconds", g.trial_seconds},
+                    {"trialExpires", g.trial_expires}});
   paths::atomic_write(
       file,
       Json{{"version", 1}, {"savedAt", paths::timestamp()}, {"games", rows}}
@@ -341,16 +371,98 @@ std::vector<Install> superseded(const std::vector<Install> &installs) {
   }
   return result;
 }
+std::vector<meta::Game> visible_games(const std::vector<meta::Game> &games,
+                                      const meta::AccountIndex &accounts,
+                                      const std::vector<Install> &installs) {
+  // Ownership can come from a different account's copy of the same listing.
+  // Index it once per snapshot instead of searching the catalog for each tile.
+  std::unordered_set<std::string_view> owned;
+  std::unordered_map<std::string_view, const meta::Game *> listings;
+  for (const auto &g : games) {
+    listings.try_emplace(g.id, &g);
+    if (g.owned && std::ranges::find(accounts.accounts, g.ownership_account, &meta::Account::account_id) !=
+                       accounts.accounts.end())
+      owned.insert(g.id);
+  }
+  std::unordered_set<std::string> installed, seen;
+  for (const auto &i : installs)
+    installed.insert(i.id());
+  std::vector<meta::Game> out;
+  out.reserve(owned.size() + installs.size());
+  for (const auto &g : games)
+    if (g.owned && (!g.system || installed.contains(g.id)) && owned.contains(meta::base_app(g.id)) &&
+        seen.insert(g.id).second)
+      out.push_back(g);
+  for (const auto &i : installs)
+    if (seen.insert(i.id()).second) {
+      auto old = listings.find(i.plan.app_id);
+      // A pinned version: its game's listing, named with its version.
+      if (i.plan.pinned) {
+        meta::Game g;
+        if (old != listings.end())
+          g = *old->second;
+        g.owned = false;
+        g.id = i.id();
+        g.name = (g.name.empty() ? i.plan.package : g.name) + " (" + i.plan.version + ")";
+        out.push_back(std::move(g));
+        continue;
+      }
+      // An import keyed by its package shows its store link's listing.
+      if (old == listings.end() && !i.plan.store_app_id.empty())
+        if (auto linked = listings.find(i.plan.store_app_id); linked != listings.end()) {
+          out.push_back(*linked->second);
+          out.back().id = i.id();
+          out.back().owned = false;
+          continue;
+        }
+      if (old != listings.end()) {
+        out.push_back(*old->second);
+        out.back().owned = false;
+      } else {
+        // The APK's own label, else until a store listing arrives:
+        // "com.studio.my_game" -> "My game".
+        meta::Game g;
+        g.id = i.plan.app_id;
+        if (!i.label.empty()) {
+          g.name = i.label;
+          out.push_back(g);
+          continue;
+        }
+        auto last = i.plan.package.substr(i.plan.package.rfind('.') + 1);
+        for (auto &ch : last)
+          if (ch == '_' || ch == '-')
+            ch = ' ';
+        if (!last.empty())
+          last[0] = char(std::toupper(static_cast<unsigned char>(last[0])));
+        g.name = last.empty() ? i.plan.package : last;
+        out.push_back(g);
+      }
+    }
+  return out;
+}
+bool newer_build(const Install &install, const meta::Details *details, uint64_t catalog_version) {
+  if (!install.complete || install.plan.pinned)
+    return false;
+  const auto current = number(Json(install.plan.version_code));
+  if (!details)
+    return current && catalog_version > current;
+  const auto live = number(Json(details->version_code));
+  return live && current ? live > current
+                         : (!details->live_id.empty() && details->live_id != install.plan.binary_id);
+}
 std::vector<std::string> owning_accounts(const std::vector<meta::Game> &games,
                                          const meta::AccountIndex &accounts,
                                          std::string_view app_id) {
-  std::vector<std::string> keys;
+  // Accounts that bought the game come before those holding only its trial,
+  // so a launch uses a purchase when one is signed in.
+  std::vector<std::string> keys, trials;
   for (const auto &account : accounts.accounts)
-    if (std::ranges::any_of(games, [&](const auto &g) {
-          return g.id == app_id && g.owned &&
-                 g.ownership_account == account.account_id;
-        }))
-      keys.push_back(account.key);
+    for (const auto &g : games)
+      if (g.id == app_id && g.owned && g.ownership_account == account.account_id) {
+        (g.trial_seconds ? trials : keys).push_back(account.key);
+        break;
+      }
+  keys.insert(keys.end(), trials.begin(), trials.end());
   return keys;
 }
 LaunchChoice launch_choice(const meta::AccountIndex &accounts,
@@ -602,6 +714,12 @@ std::string game_dialog(const fs::path &log) {
   }
   return shown >= 0 && last - shown < 60 && frames - frames_at_dialog < 10 ? text : std::string{};
 }
+bool needed_android_2d(const fs::path &log) {
+  std::ifstream in(log, std::ios::binary);
+  for (std::string line; std::getline(in, line);)
+    if (line.find("[launch] Needs Android 2D support: ") != std::string::npos) return true;
+  return false;
+}
 std::string missing_expansion(const fs::path &log) {
   std::ifstream in(log, std::ios::binary);
   std::string name;
@@ -630,12 +748,17 @@ std::string missing_expansion(const fs::path &log) {
   return failed && frames < 10 ? name : std::string{};
 }
 std::string runtime_failure(std::string_view tail, int code) {
+  const auto injected = injected_modules::last_programs(tail);
   // fatal: the last fatal signal; cause: the trap that raised it (an import
   // with no implementation, or an A32 call without an ABI adapter), if any.
   std::string_view last, last_runtime, dump, fatal, cause, trap, guest_fault, guest_cause, session, stall_seconds;
   // java_fatal: the first uncaught Java exception (AppMain logs it as Android's
   // AndroidRuntime does); it closes the app, so later error lines are its fallout.
   std::string_view java_fatal;
+  // venture_fatal: the first error with which Venture itself ended the app (a
+  // GPU device loss). The device-loss path logs every guest thread's stack as a
+  // snapshot first, and later lines are its fallout, so neither is the reason.
+  std::string_view venture_fatal;
   // A frame-stall snapshot with no frame after it: the game was hung when it
   // was closed (by the user or the quit backstop). Its thread rows are
   // diagnostics, not an error, and must not be quoted as the reason.
@@ -679,6 +802,8 @@ std::string runtime_failure(std::string_view tail, int code) {
       continue;
     }
     last = message;
+    if (venture_fatal.empty() && message.find("ending the app as a fatal error") != message.npos)
+      venture_fatal = message;
     if (tag == "AndroidRuntime" && message.starts_with("FATAL EXCEPTION: ") && java_fatal.empty())
       java_fatal = message;
     if (tag == "runtime")
@@ -711,7 +836,7 @@ std::string runtime_failure(std::string_view tail, int code) {
         (dump.empty() ? "" : std::format(" Crash dump: {}", dump));
   // A hung game that was closed did not crash: say so instead of quoting an
   // unrelated error line. A fatal signal still outranks the stall.
-  if (stalled && fatal.empty() && guest_fault.empty() && java_fatal.empty())
+  if (stalled && fatal.empty() && guest_fault.empty() && java_fatal.empty() && venture_fatal.empty())
     return std::format("The game stopped responding{} and was closed (exit code {}).",
                        stall_seconds.empty() ? "" : std::format(" (no new frame for {} s)", stall_seconds),
                        exit_code) +
@@ -719,9 +844,14 @@ std::string runtime_failure(std::string_view tail, int code) {
   // Anything else (a crash) gets the exit code; the last error line is context
   // only, because some subsystems log recoverable errors.
   auto message = std::format("The runtime stopped unexpectedly (exit code {}).", exit_code);
+  // A device loss with a capture or overlay tool injected into the game: the
+  // tool is the first thing to rule out (Medal on an AMD GPU).
+  if (!venture_fatal.empty() && !injected.empty()) message += " " + injected_modules::device_loss_advice(injected);
   // A fatal signal outranks error lines around it: a game's own non-fatal
   // errors (a failed HTTPS request) are often logged last, even after it.
-  if (!java_fatal.empty())
+  if (!venture_fatal.empty())
+    message += std::format(" Last error: {}", venture_fatal);
+  else if (!java_fatal.empty())
     message += std::format(" Last error: {}", java_fatal);
   else if (!fatal.empty())
     message += cause.empty() ? std::format(" Last error: {}", fatal)
@@ -789,6 +919,19 @@ const controls::Config& Settings::controls_for(std::string_view app_id) const {
   const auto it = game_controls.find(std::string(app_id));
   return it == game_controls.end() ? controls : it->second;
 }
+const controls::Config& Settings::gear_controls_for(std::string_view app_id) const {
+  const auto it = game_gear_controls.find(std::string(app_id));
+  return it == game_gear_controls.end() ? gear_controls : it->second;
+}
+Settings::Emulated Settings::emulated_for(std::string_view app_id) const {
+  Emulated e = emulated;
+  if (const auto it = game_emulated.find(std::string(app_id)); it != game_emulated.end()) {
+    if (!it->second.headset.empty()) e.headset = it->second.headset;
+    if (!it->second.controller.empty()) e.controller = it->second.controller;
+    if (!it->second.identity.empty()) e.identity = it->second.identity;
+  }
+  return e;
+}
 Settings Settings::load(const fs::path &data) {
   auto s = defaults(data);
   if (!fs::exists(data / "settings.json"))
@@ -807,6 +950,10 @@ Settings Settings::load(const fs::path &data) {
     if (const auto& games = field(controls, "games"); games.is_object())
       for (const auto& [id, config] : games.items())
         if (config.is_object() && id.size() <= 64) s.game_controls[id] = controls::decode(config.dump());
+    if (const auto& gear = field(controls, "gearVr"); gear.is_object()) s.gear_controls = controls::decode(gear.dump());
+    if (const auto& games = field(controls, "gearVrGames"); games.is_object())
+      for (const auto& [id, config] : games.items())
+        if (config.is_object() && id.size() <= 64) s.game_gear_controls[id] = controls::decode(config.dump());
   } else {
     // Before the Controls page: Settings > Runtime "Menu from both stick clicks".
     s.controls = controls::migrate_menu_button(int(std::min<uint64_t>(2, number(j, "menuButton"))));
@@ -817,6 +964,23 @@ Settings Settings::load(const fs::path &data) {
   if (auto jobs = number(j, "parallelDownloads"); jobs >= 1 && jobs <= 4)
     s.parallel_downloads = int(jobs);
   s.keep_translated_code = field(j, "keepTranslatedCode") != false;
+  auto emulated = [](const Json& o) {
+    Emulated e;
+    if (!o.is_object()) return e;
+    if (auto h = str(o, "headset"); controls::emulated_known(controls::kHeadsets, h)) e.headset = h;
+    if (auto c = str(o, "controller"); controls::emulated_known(controls::kControllers, c)) e.controller = c;
+    if (auto i = str(o, "identity"); i == "headset" || i == "device") e.identity = i;
+    return e;
+  };
+  s.emulated = emulated(field(j, "emulated"));
+  if (const auto& games = field(j, "gameEmulated"); games.is_object())
+    for (const auto& [id, o] : games.items())
+      if (id.size() <= 64)
+        if (const auto e = emulated(o); e != Emulated{}) s.game_emulated[id] = e;
+  if (auto hmd = str(j, "storeHeadset"); meta::store_headset_known(hmd) && hmd != meta::kDefaultStoreHeadset)
+    s.store_headset = hmd;
+  meta::set_store_headset(s.store_headset);
+  s.xr_runtime = str(j, "xrRuntime");
   if (auto tag = str(j, "gameLanguage"); tag.size() <= 16 && std::ranges::all_of(tag, [](unsigned char c) {
         return std::isalnum(c) || c == '-';
       }))
@@ -834,6 +998,8 @@ Settings Settings::load(const fs::path &data) {
   s.console = field(j, "launchWithConsole") == true;
   s.check_updates = field(j, "checkForUpdates") != false;
   s.dismissed_update = str(j, "dismissedUpdate");
+  s.experimental_updates = str(j, "updateChannel") == "experimental";
+  if (auto version = str(j, "lastRunVersion"); version.size() <= 64) s.last_run_version = version;
   s.add_games_to_steam = field(j, "addGamesToSteam") != false;
   s.steam_add_new = field(j, "steamAddNew") != false;
   // Before install locations, the install dialog only asked about Steam.
@@ -845,6 +1011,12 @@ Settings Settings::load(const fs::path &data) {
           path.is_absolute() && path.lexically_normal() != s.games)
         s.libraries.push_back(path.lexically_normal());
   s.display = display_from_json(field(j, "display"), false);
+  if (const auto &folders = field(j, "sharedFolders"); folders.is_object())
+    for (const auto &[id, folder] : folders.items())
+      if (!id.empty() && folder.is_string()) {
+        const auto path = paths::from_utf8(folder.get<std::string>()).lexically_normal();
+        if (path.is_absolute() && path != path.root_path()) s.shared_folders[id] = paths::utf8(path);
+      }
   if (const auto &games_display = field(j, "gameDisplay"); games_display.is_object())
     for (const auto &[id, value] : games_display.items())
       if (auto d = display_from_json(value, true); d != game_display_defaults()) s.game_display[id] = d;
@@ -869,8 +1041,16 @@ Settings Settings::load(const fs::path &data) {
     for (const auto &id : hidden)
       if (id.is_string() && !id.get<std::string>().empty() && id.get<std::string>().size() <= 64)
         s.hidden.insert(id.get<std::string>());
+  if (const auto &pinned = field(j, "pinnedUpdates"); pinned.is_array())
+    for (const auto &id : pinned)
+      if (id.is_string() && !id.get<std::string>().empty() && id.get<std::string>().size() <= 64)
+        s.pinned_updates.insert(id.get<std::string>());
+  if (const auto &days = field(j, "saveBackupDays"); days.is_object())
+    for (const auto &[name, value] : days.items())
+      if (value == 0 || value == 1 || value == 7) s.save_backup_days[name] = value.get<int>();
   s.show_hidden = field(j, "showHiddenGames") == true;
   s.installed_only = field(j, "libraryInstalledOnly") == true;
+  s.sidebar_collapsed = field(j, "sidebarCollapsed") == true;
   return s;
 }
 void Settings::save(const fs::path &data) const {
@@ -886,6 +1066,7 @@ void Settings::save(const fs::path &data) const {
          {"textureCompressionThreshold", texture_compression_threshold},
          {"parallelDownloads", parallel_downloads},
          {"keepTranslatedCode", keep_translated_code},
+         {"xrRuntime", xr_runtime},
          {"gameLanguage", game_language},
          {"interfaceLanguage", interface_language},
          {"mixedReality", passthrough},
@@ -894,6 +1075,8 @@ void Settings::save(const fs::path &data) const {
          {"launchWithConsole", console},
          {"checkForUpdates", check_updates},
          {"dismissedUpdate", dismissed_update},
+         {"updateChannel", experimental_updates ? "experimental" : "stable"},
+         {"lastRunVersion", last_run_version},
          {"addGamesToSteam", add_games_to_steam},
          {"steamAddNew", steam_add_new},
          {"installAsk", install_ask},
@@ -902,17 +1085,41 @@ void Settings::save(const fs::path &data) const {
          {"devIdentity", dev_identity},
          {"devIdentityAsked", dev_identity_asked},
          {"hiddenGames", hidden},
+         {"pinnedUpdates", pinned_updates},
+         {"saveBackupDays", save_backup_days},
          {"showHiddenGames", show_hidden},
-         {"libraryInstalledOnly", installed_only}};
+         {"libraryInstalledOnly", installed_only},
+         {"sidebarCollapsed", sidebar_collapsed}};
   {
     Json games = Json::object();
     for (const auto& [id, config] : game_controls) games[id] = Json::parse(controls::encode(config));
     j["controls"] = Json{{"global", Json::parse(controls::encode(controls))}, {"games", std::move(games)}};
+    if (!gear_controls.empty()) j["controls"]["gearVr"] = Json::parse(controls::encode(gear_controls));
+    Json gear_games = Json::object();
+    for (const auto& [id, config] : game_gear_controls) gear_games[id] = Json::parse(controls::encode(config));
+    if (!gear_games.empty()) j["controls"]["gearVrGames"] = std::move(gear_games);
   }
+  {
+    // The emulated headset and controller: known names only.
+    auto emulated_json = [](const Emulated& e) {
+      Json o = Json::object();
+      if (!e.headset.empty()) o["headset"] = e.headset;
+      if (!e.controller.empty()) o["controller"] = e.controller;
+      if (!e.identity.empty()) o["identity"] = e.identity;
+      return o;
+    };
+    if (emulated != Emulated{}) j["emulated"] = emulated_json(emulated);
+    Json games = Json::object();
+    for (const auto& [id, e] : game_emulated)
+      if (e != Emulated{}) games[id] = emulated_json(e);
+    if (!games.empty()) j["gameEmulated"] = std::move(games);
+  }
+  if (!store_headset.empty()) j["storeHeadset"] = store_headset;
   j["display"] = display_to_json(display);
   Json games_display = Json::object();
   for (const auto &[id, d] : game_display)
     if (d != game_display_defaults()) games_display[id] = display_to_json(d);
+  if (!shared_folders.empty()) j["sharedFolders"] = shared_folders;
   if (!games_display.empty()) j["gameDisplay"] = std::move(games_display);
   if (!vulkan_layers.empty()) j["vulkanLayers"] = vulkan_layers;
   if (!libraries.empty()) {
@@ -928,17 +1135,49 @@ void Settings::save(const fs::path &data) const {
   }
   paths::atomic_write(data / "settings.json", j.dump(2));
 }
+int metavr_os_sdk_from_maven(std::string_view metadata) {
+  int newest = 0;
+  for (std::size_t at = 0; (at = metadata.find("<version>", at)) != metadata.npos;) {
+    at += 9;
+    int major = 0;
+    const auto *begin = metadata.data() + at, *end = metadata.data() + metadata.size();
+    // "207" or "207.1": the OS SDK is the major number.
+    if (auto [next, ec] = std::from_chars(begin, end, major); ec == std::errc{} && next < end &&
+                                                              (*next == '<' || *next == '.'))
+      newest = std::max(newest, major);
+  }
+  return newest;
+}
+int cached_metavr_os_sdk(const fs::path &data) {
+  std::ifstream in(paths::io_path(data / "metavr-os-sdk.txt"));
+  int version = 0;
+  return in >> version && version > 0 ? version : 0;
+}
+void cache_metavr_os_sdk(const fs::path &data, int version) {
+  if (version > cached_metavr_os_sdk(data)) paths::atomic_write(data / "metavr-os-sdk.txt", std::to_string(version));
+}
 std::vector<std::pair<std::string, std::string>> launch_environment(const Settings &s, std::string_view app_id,
                                                                     bool automation) {
   // VENTURE_LOG_LEVEL: the launcher's log level, 0 (trace) to 4 (error).
   std::vector<std::pair<std::string, std::string>> environment{{"VENTURE_LOG_LEVEL", std::to_string(s.log_level)}};
-  // Always set, so an inherited value never overrides the setting.
+  // Always set, so an inherited value never grants access to another game.
+  const auto folder = s.shared_folders.find(std::string(app_id));
+  environment.push_back({"VENTURE_SHARED_FOLDER", folder == s.shared_folders.end() ? "" : folder->second});
   environment.push_back({"VENTURE_PASSTHROUGH", s.passthrough ? "1" : "0"});
   // The player's controls (the game's own when it has them).
   environment.push_back({"VENTURE_CONTROLS", controls::encode(s.controls_for(app_id))});
+  // A Gear VR era app's (the runtime decides): its own, else the player's Gear VR controls.
+  environment.push_back({"VENTURE_GEAR_VR_CONTROLS", controls::encode(s.gear_controls_for(app_id))});
+  // The headset and controller the game is told it runs on; unset is automatic.
+  const auto emulated = s.emulated_for(app_id);
+  if (!emulated.headset.empty()) environment.push_back({"VENTURE_HEADSET", emulated.headset});
+  if (!emulated.controller.empty()) environment.push_back({"VENTURE_CONTROLLER", emulated.controller});
   // The color key passthrough color, only when the user chose it; empty otherwise.
   environment.push_back({"VENTURE_PASSTHROUGH_KEY", s.passthrough && s.color_key ? s.key_color : ""});
   if (!s.game_language.empty()) environment.push_back({"VENTURE_LOCALE", s.game_language});
+  // The runtime the player chose over the system's active one, while it is still installed.
+  if (std::error_code ec; !s.xr_runtime.empty() && fs::is_regular_file(paths::from_utf8(s.xr_runtime), ec))
+    environment.push_back({"XR_RUNTIME_JSON", s.xr_runtime});
   // Implicit Vulkan layers the player keeps; the runtime leaves out the rest.
   if (!s.vulkan_layers.empty()) {
     std::string layers;
@@ -964,12 +1203,22 @@ std::vector<std::pair<std::string, std::string>> launch_environment(const Settin
   environment.push_back({"VENTURE_FRAME_RATE", frame_rate_environment(display)});
   environment.push_back({"VENTURE_MIRROR", automation ? "off" : mirror_environment(display)});
   environment.push_back({"VENTURE_MIRROR_EYE", mirror_eye_environment(display)});
+  environment.push_back({"VENTURE_MIRROR_FULLSCREEN", mirror_fullscreen_environment(display)});
   // The game's audio on the PC too; off by default.
   environment.push_back({"VENTURE_PC_AUDIO", pc_audio_environment(display)});
+  // The microphone games record from; the system default unless chosen.
+  environment.push_back({"VENTURE_MICROPHONE", microphone_environment(display)});
   // Games that multiply the eye size they are told render at the resolution above.
   environment.push_back({"VENTURE_EYE_SCALE", eye_scale_environment(display)});
+  // Anisotropic filtering of the game's textures: 16x unless the player chose otherwise.
+  environment.push_back({"VENTURE_ANISOTROPY", anisotropy_environment(display)});
+  environment.push_back({"VENTURE_FOVEATION", foveation_environment(display)});
+  environment.push_back({"VENTURE_FOVEATION_FIXED_LEVEL", foveation_fixed_level_environment(display)});
+  environment.push_back({"VENTURE_FOVEATION_DYNAMIC_LEVEL", foveation_dynamic_level_environment(display)});
   // A game's advanced switches, only those it changed.
   for (auto &variable : advanced_environment(display)) environment.push_back(std::move(variable));
+  // The in-headset performance overlay; off by default.
+  environment.push_back({"VENTURE_STATS_OVERLAY", overlay_environment(display)});
   return environment;
 }
 } // namespace venture::library

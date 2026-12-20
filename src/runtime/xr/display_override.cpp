@@ -12,39 +12,6 @@
 #include <string>
 
 namespace venture::xr {
-namespace {
-template <class T>
-bool parse_number(std::string_view text, T& out) {
-  const auto* end = text.data() + text.size();
-  auto [ptr, ec] = std::from_chars(text.data(), end, out);
-  return ec == std::errc{} && ptr == end;
-}
-constexpr std::uint32_t kMinSide = library::min_custom_side, kMaxSide = library::max_custom_side;
-// The launcher offers 50-200%; a little beyond still makes sense, far beyond is a typo.
-constexpr double kMinPercent = 10, kMaxPercent = 400;
-constexpr float kMinRate = library::min_custom_rate, kMaxRate = library::max_custom_rate;
-} // namespace
-
-DisplayOverride parse_display_override(std::string_view resolution, std::string_view rate) {
-  DisplayOverride o;
-  if (resolution.ends_with('%')) {
-    double percent = 0;
-    if (parse_number(resolution.substr(0, resolution.size() - 1), percent) && percent >= kMinPercent &&
-        percent <= kMaxPercent)
-      o.pixel_scale = percent / 100;
-  } else if (const auto x = resolution.find('x'); x != std::string_view::npos) {
-    std::uint32_t w = 0, h = 0;
-    if (parse_number(resolution.substr(0, x), w) && parse_number(resolution.substr(x + 1), h) && w >= kMinSide &&
-        h >= kMinSide && w <= kMaxSide && h <= kMaxSide) {
-      o.width = w;
-      o.height = h;
-    }
-  }
-  float hz = 0;
-  if (rate != "runtime" && parse_number(rate, hz) && std::isfinite(hz) && hz >= kMinRate && hz <= kMaxRate) o.rate = hz;
-  return o;
-}
-
 DisplayOverride display_override() {
   const char* resolution = environment::getenv("VENTURE_RESOLUTION");
   const char* rate = environment::getenv("VENTURE_FRAME_RATE");
@@ -69,21 +36,6 @@ DisplayOverride display_override() {
   return o;
 }
 
-XrExtent2Di override_view_size(const DisplayOverride& o, const XrViewConfigurationView& host) {
-  double w = host.recommendedImageRectWidth, h = host.recommendedImageRectHeight;
-  if (o.width && o.height) {
-    w = o.width;
-    h = o.height;
-  } else if (o.pixel_scale > 0) {
-    const double k = std::sqrt(o.pixel_scale);
-    w *= k;
-    h *= k;
-  }
-  // The launcher shows the same size for a percent (library/display.h).
-  const auto [width, height] = library::fit_eye_size(w, h, int(host.maxImageRectWidth), int(host.maxImageRectHeight));
-  return {width, height};
-}
-
 void apply_display_override(XrViewConfigurationView* views, std::uint32_t count) {
   if (!views || !count) return;
   const auto o = display_override();
@@ -106,7 +58,7 @@ void apply_display_override(XrViewConfigurationView* views, std::uint32_t count)
     views[i].maxImageRectHeight = target_height;
     if (const double k = eye_scale::compensation(); k > 1) {
       const auto side = [&](std::uint32_t v) {
-        return std::max(std::min(v, kMinSide), std::uint32_t(std::lround(v / k)));
+        return std::max(std::min(v, size_detail::kMinSide), std::uint32_t(std::lround(v / k)));
       };
       views[i].recommendedImageRectWidth = side(target_width);
       views[i].recommendedImageRectHeight = side(target_height);
@@ -166,96 +118,11 @@ std::uint32_t mirror_eye() {
   }();
   return eye;
 }
-const std::vector<const char*>& mirror_instance_extensions() {
-  static const std::vector<const char*> names = [] {
-    std::vector<const char*> out;
-    if (mirror_mode() == MirrorMode::off) return out;
-#ifdef _WIN32
-    out = {"VK_KHR_surface", "VK_KHR_win32_surface"};
-#else
-    out = {"VK_KHR_surface", "VK_KHR_wayland_surface"};
-#endif
-    return out;
+bool mirror_fullscreen() {
+  static const bool on = [] {
+    const char* value = venture::environment::getenv("VENTURE_MIRROR_FULLSCREEN");
+    return value && std::string_view(value) == "on";
   }();
-  return names;
-}
-const char* mirror_device_extension() { return "VK_KHR_swapchain"; }
-namespace {
-std::mutex capable_mutex;
-std::vector<const void*> capable;
-}
-void note_mirror_capable(const void* handle) {
-  std::lock_guard lock(capable_mutex);
-  if (std::ranges::find(capable, handle) == capable.end()) capable.push_back(handle);
-}
-bool mirror_capable(const void* handle) {
-  std::lock_guard lock(capable_mutex);
-  return std::ranges::find(capable, handle) != capable.end();
-}
-namespace {
-std::mutex queues_mutex;
-std::vector<std::tuple<VkDevice, std::uint32_t, std::uint32_t>> mirror_queues;
-}
-std::optional<std::pair<std::uint32_t, std::uint32_t>> mirror_queue(VkDevice device) {
-  std::lock_guard lock(queues_mutex);
-  for (const auto& [d, family, index] : mirror_queues)
-    if (d == device) return std::pair{family, index};
-  return std::nullopt;
-}
-void forget_mirror_queue(VkDevice device) {
-  std::lock_guard lock(queues_mutex);
-  std::erase_if(mirror_queues, [&](const auto& q) { return std::get<0>(q) == device; });
-}
-void MirrorQueueRequest::add(std::span<const VkQueueFamilyProperties> families, VkDeviceCreateInfo& info) {
-  queue_.reset();
-  queues_.assign(info.pQueueCreateInfos, info.pQueueCreateInfos + info.queueCreateInfoCount);
-  auto used = [&](std::uint32_t family) {
-    std::uint32_t count = 0;
-    for (const auto& q : queues_)
-      if (q.queueFamilyIndex == family) count += q.queueCount;
-    return count;
-  };
-  auto spare = [&](std::uint32_t family, VkQueueFlags flags) {
-    return family < families.size() && (families[family].queueFlags & flags) && used(family) < families[family].queueCount;
-  };
-  std::optional<std::uint32_t> family;
-  // Preferably next to the device's own graphics queue, so the swapchain needs no sharing between families.
-  for (const auto& q : queues_)
-    if (!q.flags && spare(q.queueFamilyIndex, VK_QUEUE_GRAPHICS_BIT)) {
-      family = q.queueFamilyIndex;
-      break;
-    }
-  for (VkQueueFlags flags : {VkQueueFlags(VK_QUEUE_GRAPHICS_BIT), VkQueueFlags(VK_QUEUE_COMPUTE_BIT)})
-    for (std::uint32_t f = 0; !family && f < families.size(); ++f)
-      if (spare(f, flags)) family = f;
-  if (!family) {
-    log::info("mirror", "Desktop mirror off for this device: no queue to spare for presenting");
-    return;
-  }
-  auto existing = std::ranges::find_if(queues_, [&](const auto& q) { return !q.flags && q.queueFamilyIndex == *family; });
-  if (existing != queues_.end()) {
-    priorities_.assign(existing->pQueuePriorities, existing->pQueuePriorities + existing->queueCount);
-    queue_ = std::pair{*family, existing->queueCount};
-    existing->queueCount++;
-  } else {
-    VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    q.queueFamilyIndex = *family;
-    q.queueCount = 1;
-    priorities_.clear();
-    queue_ = std::pair{*family, 0u};
-    queues_.push_back(q);
-    existing = queues_.end() - 1;
-  }
-  // Lowest priority: the mirror never competes with the game's own work.
-  priorities_.push_back(0.0f);
-  existing->pQueuePriorities = priorities_.data();
-  info.queueCreateInfoCount = static_cast<std::uint32_t>(queues_.size());
-  info.pQueueCreateInfos = queues_.data();
-}
-void MirrorQueueRequest::created(VkDevice device) const {
-  // Also replaces what a destroyed device with the same handle left.
-  std::lock_guard lock(queues_mutex);
-  std::erase_if(mirror_queues, [&](const auto& q) { return std::get<0>(q) == device; });
-  if (queue_) mirror_queues.emplace_back(device, queue_->first, queue_->second);
+  return on;
 }
 } // namespace venture::xr

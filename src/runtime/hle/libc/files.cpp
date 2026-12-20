@@ -139,6 +139,11 @@ int sync_file(int fd) {
   auto f = FdTable::get().file(fd);
   return static_cast<int>(result(f ? f->sync() : -err::ebadf));
 }
+int advise_file(int fd, std::int64_t offset, std::int64_t length, int advice) {
+  auto f = FdTable::get().file(fd);
+  // posix_fadvise returns errors directly without setting errno.
+  return f ? -f->advise(offset, length, advice) : err::ebadf;
+}
 int truncate_fd(int fd, std::int64_t size) {
   auto f = FdTable::get().file(fd);
   return static_cast<int>(result(!f                       ? -err::ebadf
@@ -278,6 +283,12 @@ std::int64_t readlink_at(int dir, const char* p, char* out, std::uint64_t size) 
 }
 std::int64_t readlink_file(const char* p, char* out, std::uint64_t n) {
   return readlink_at(at_cwd, p, out, n);
+}
+std::int64_t readlink_checked(const char* p, char* out, std::uint64_t n, std::uint64_t size) {
+  return n > size ? failure(err::eoverflow) : readlink_file(p, out, n);
+}
+std::int64_t readlink_at_checked(int dir, const char* p, char* out, std::uint64_t n, std::uint64_t size) {
+  return n > size ? failure(err::eoverflow) : readlink_at(dir, p, out, n);
 }
 struct Directory {
   int fd;
@@ -501,6 +512,22 @@ int fd_ioctl(int fd, std::uint64_t request, void* arg) {
     if (n < 0) return n;
     *static_cast<int*>(arg) = static_cast<int>(std::min<std::int64_t>(n, INT_MAX));
     return 0;
+  }
+  if (request == 0x8913 && dynamic_pointer_cast<SocketFile>(f)) {
+    if (!arg) return -err::efault;
+    char name[16];
+    std::memcpy(name, arg, 16);
+    name[15] = 0;
+    std::vector<host::Interface> entries;
+    int r = host::interfaces(entries);
+    if (r) return r;
+    for (const auto& e : entries) {
+      if (e.name != name) continue;
+      auto flags = static_cast<std::int16_t>(e.flags);
+      std::memcpy(static_cast<unsigned char*>(arg) + 16, &flags, sizeof(flags));
+      return 0;
+    }
+    return -err::enodev;
   }
   return -err::enotty;
 }
@@ -726,6 +753,8 @@ void register_files(HleLibrary& lib) {
   B("ioctl", ioctl_file);
   B("fsync", sync_file);
   B("fdatasync", sync_file);
+  B("posix_fadvise", advise_file);
+  B("posix_fadvise64", advise_file);
   B("ftruncate", truncate_fd);
   B("ftruncate64", truncate_fd);
   B("truncate", truncate_file);
@@ -755,6 +784,8 @@ void register_files(HleLibrary& lib) {
   B("realpath", realpath_file);
   B("readlink", readlink_file);
   B("readlinkat", readlink_at);
+  B("__readlink_chk", readlink_checked);
+  B("__readlinkat_chk", readlink_at_checked);
   B("opendir", opendir_file);
   B("fdopendir", fdopendir_file);
   B("readdir", readdir_file);

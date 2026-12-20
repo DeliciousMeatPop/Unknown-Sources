@@ -22,18 +22,37 @@ assert layout_target != layout_parent and layout_target.is_relative_to(layout_pa
 sys.argv += ["--output", str(layout_target)]
 release.main()
 layout = Path(sys.argv[-1])
-files = set(json.loads((layout / "release-files.json").read_text())["files"])
+manifest = json.loads((layout / "release-files.json").read_text())
+assert manifest["files"] == list(manifest["metadata"]), "installed updaters require an array of paths"
+files = set(manifest["files"])
 actual = {p.relative_to(layout).as_posix() for p in layout.rglob("*") if p.is_file()}
 assert actual == files | {"release-files.json"}
 # jlink links legal notices on POSIX; the shipped layout must contain no links.
 assert not any(p.is_symlink() for p in layout.rglob("*"))
 assert "java/jdk/legal/java.logging/LICENSE" in files or os.name == "nt"
-expected = {"venture.exe", "venture-runtime.exe", "libEGL.dll", "libGLESv2.dll", "WebView2Loader.dll"} if os.name == "nt" else {"venture", "venture-runtime", "libEGL.so", "libGLESv2.so"}
+expected = {"venture.exe", "venture-runtime.exe", "libEGL.dll", "libGLESv2.dll"} if os.name == "nt" else {"venture", "venture-runtime", "libEGL.so", "libGLESv2.so"}
+if os.name == "nt":
+    expected |= {"eye-scale-titles.json", "steam-portraits.json"}
 expected |= {"venture-framework.jar", "venture-java-bridge.jar", "LICENSE", "release-files.json"}
-expected |= {"avutil-60.dll", "avcodec-62.dll", "avformat-62.dll", "swscale-9.dll"} if os.name == "nt" else {
-    "libavutil.so.60", "libavcodec.so.62", "libavformat.so.62", "libswscale.so.9", "libsqlite3.so.0"}
+expected |= {"avutil-60.dll", "swresample-6.dll", "avcodec-62.dll", "avformat-62.dll", "swscale-9.dll"} if os.name == "nt" else {
+    "libavutil.so.60", "libswresample.so.6", "libavcodec.so.62", "libavformat.so.62", "libswscale.so.9", "libsqlite3.so.0"}
+# Android 2D apps' framework ships where the build made it (x86_64 hosts).
+layoutlib = (layout_parent / "bin/venture-framework-2d.jar").is_file()
+if layoutlib:
+    expected |= {"venture-framework-2d.jar", "layoutlib.json", "android-2d-index.txt"}
 assert {p for p in actual if "/" not in p} == expected
 directories = {"java", "licenses"}
+if layoutlib:
+    # layoutlib is its own release file, downloaded the first time a 2D app needs it.
+    component = json.loads((layout / "layoutlib.json").read_text())
+    archive = layout.parent / component["url"].rsplit("/", 1)[1]
+    assert component["url"] == f"{release.RELEASES}/{release.release_tag()}/{archive.name}"
+    assert component["size"] == archive.stat().st_size
+    assert component["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
+    with zipfile.ZipFile(archive) as packed:
+        names = set(packed.namelist())
+    assert {"layoutlib/layoutlib.jar", "layoutlib/framework-res.apk", "layoutlib/build.prop", "layoutlib/LICENSE"} <= names
+    assert any(p.startswith("layoutlib/licenses/") for p in names)
 assert {p.split("/")[0] for p in actual if "/" in p} == directories
 assert not any(Path(p).suffix in (".pdb", ".cpp", ".py", ".h", ".a", ".lib") for p in files)
 assert not any("mock" in p.lower() or "test" in p.lower() for p in files if not p.startswith("java/jdk/legal/"))
@@ -45,7 +64,8 @@ assert "java/jdk/bin/javac.exe" not in files and "java/jdk/bin/javac" not in fil
 # The shipped JRE carries JDK 21's SunEC: without it HTTPS offers no ECDHE and Google,
 # Firebase and most CDNs refuse the handshake (issue 168). Dev runs use the full JDK.
 jre_modules = next(l for l in (layout / "java/jdk/release").read_text().splitlines() if l.startswith("MODULES="))
-assert "jdk.crypto.ec" in jre_modules.split('"')[1].split(), jre_modules
+# 4XVR's SMB transport resolves java.rmi.UnmarshalException (issue 197).
+assert {"jdk.crypto.ec", "java.rmi"} <= set(jre_modules.split('"')[1].split()), jre_modules
 import subprocess
 try:
     security = subprocess.run([str(layout / "java/jdk/bin" / ("java.exe" if os.name == "nt" else "java")),
@@ -59,10 +79,19 @@ assert (layout / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
 assert (layout / "licenses/venture/MIT.txt").read_bytes() == (ROOT / "LICENSES/MIT.txt").read_bytes()
 assert (layout / "licenses/ffmpeg/LGPL-2.1.txt").read_bytes() == (ROOT / "LICENSES/LGPL-2.1.txt").read_bytes()
 media_recipe=json.loads((layout / "licenses/ffmpeg/venture-ffmpeg.json").read_text())
-from tools.ffmpeg.build_ffmpeg import COMPONENTS
+from tools.ffmpeg.build_ffmpeg import COMPONENTS, LOCK
 assert set(media_recipe["components"]) == COMPONENTS
-assert hashlib.sha256((layout / "licenses/ffmpeg/ffmpeg-8.1.3.tar.xz").read_bytes()).hexdigest() == media_recipe["recipe"]["sha256"]
-assert (layout / "licenses/ffmpeg/ffmpeg-8.1.3.tar.xz.asc").is_file()
+for notice in ("dav1d.txt", "nv-codec-headers.txt"):
+    assert (layout / "licenses/ffmpeg" / notice).read_bytes() == (ROOT / "LICENSES" / notice).read_bytes()
+# The source is a release asset (licenses/ffmpeg/SOURCE.txt names it and its hash).
+assert media_recipe["recipe"]["version"] == LOCK["version"]
+archive = LOCK["strip"] + ".tar.xz"
+assert not (layout / "licenses/ffmpeg" / archive).exists()
+source_note = (layout / "licenses/ffmpeg/SOURCE.txt").read_text()
+assert LOCK["sha256"] in source_note and f"Venture-source-{archive}" in source_note
+patch = layout / "licenses/ffmpeg/video-decode.patch"
+assert media_recipe["source_patches"] == [patch.name] and patch.name in source_note
+assert hashlib.sha256(patch.read_bytes()).hexdigest() == LOCK["video_decode_patch"]["patch_sha256"]
 assert (layout / "licenses/venture/0BSD.txt").read_bytes() == (ROOT / "LICENSES/0BSD.txt").read_bytes()
 assert (layout / "licenses/xbyak/COPYRIGHT").read_bytes() == (ROOT / "src/jit/xbyak/COPYRIGHT").read_bytes()
 for component in ("fmt", "mcl", "robin_map"):

@@ -1,10 +1,18 @@
+#include "common/injected_modules.h"
+#include "gfx/queue_priority.h"
 #include "common/log.h"
+#include "gfx/foveation_vulkan.h"
+#include "gfx/multiview_resolve.h"
 #include "gfx/angle.h"
+#include "gfx/anisotropy.h"
 #include "gfx/angle_callbacks.h"
 #include "gfx/pipeline_trace.h"
 #include "gfx/gpu_device_internal.h"
 #include "gfx/queue_probe.h"
 #include "gfx/shared_image.h"
+#ifdef _WIN32
+#include "gfx/d3d11_images.h"
+#endif
 #include "gfx/vulkan_enumerate.h"
 #include "gfx/xr_vulkan_version.h"
 #include "platform/gfx_library.h"
@@ -19,6 +27,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -31,6 +40,13 @@ std::vector<std::string> instance_enabled, device_enabled;
 // False when an XR runtime created the object without calling the GIPA it was given
 // (Virtual Desktop); the requested extensions, which the runtime must enable, stand in.
 bool instance_recorded = false, device_recorded = false;
+// Set while xrCreateVulkanInstanceKHR runs, which reaches record_instance.
+bool instance_through_xr = false;
+// The runtime may return an XR error instead of forwarding the driver's
+// VkResult. Empty when it never used our vkCreateDevice callback.
+std::optional<VkResult> device_creation_result;
+// The shared device was created for the runtime via Vulkan enable2 or enable1.
+bool device_through_xr = false;
 PFN_vkGetInstanceProcAddr angle_loader = nullptr;
 bool unified_image_layouts = false;
 PFN_vkGetInstanceProcAddr loader() {
@@ -74,24 +90,27 @@ std::vector<const char*> union_names(std::uint32_t count,
 // devices already merge these lists (hle/vulkan native_xr_extensions); the
 // shared device does the same, keeping only names this Vulkan lists, so a
 // runtime that does add them, or lists an absent one, changes nothing.
-void add_legacy_xr_requirements(bool device, std::vector<const char*>& names,
+bool add_legacy_xr_requirements(bool device, std::vector<const char*>& names,
                                 std::vector<std::string>& storage,
                                 const std::vector<VkExtensionProperties>& available) {
   auto& host = xr::host_xr();
-  if (!host.enabled_extensions.contains("XR_KHR_vulkan_enable")) return;
+  if (!host.enabled_extensions.contains("XR_KHR_vulkan_enable")) return false;
   std::vector<std::string> required;
-  if (XR_FAILED(xr::vulkan_extension_requirements(host.instance, host.system, device, required))) return;
+  if (XR_FAILED(xr::vulkan_extension_requirements(host.instance, host.system, device, required))) return false;
+  bool complete = true;
   storage.reserve(required.size());
   for (auto& name : required) {
     if (std::ranges::any_of(names, [&](const char* n) { return name == n; })) continue;
     if (std::ranges::none_of(available, [&](const auto& e) { return name == e.extensionName; })) {
       log::warn("gfx", "Host XR runtime requires Vulkan {} extension {}, which this Vulkan driver does not list",
                 device ? "device" : "instance", name);
+      complete = false;
       continue;
     }
     storage.push_back(std::move(name));
   }
   for (const auto& name : storage) names.push_back(name.c_str());
+  return complete;
 }
 const char* vk_result_name(VkResult r) {
   switch (r) {
@@ -111,6 +130,54 @@ std::string joined(std::uint32_t count, const char* const* names) {
 }
 // Why the last shared instance creation failed, for the launch error a report shows.
 std::string instance_failure;
+// Why the host runtime's GPU could not be found, for the launch error.
+std::string device_failure;
+// The system's hardware display adapters that no Vulkan device matches by LUID,
+// by name ("A and B"); empty when Vulkan lists them all or the system has no
+// adapter list (platform::display_adapters).
+std::string adapters_vulkan_misses() {
+  const auto system = platform::display_adapters();
+  if (system.empty()) return {};
+  std::vector<std::array<std::uint8_t, 8>> listed;
+  try {
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "Venture adapter probe";
+    app.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ci.pApplicationInfo = &app;
+    const auto create = vk<PFN_vkCreateInstance>(nullptr, "vkCreateInstance");
+    VkInstance probe{};
+    if (!create || create(&ci, nullptr, &probe) != VK_SUCCESS) return {};
+    const auto enumerate = vk<PFN_vkEnumeratePhysicalDevices>(probe, "vkEnumeratePhysicalDevices");
+    const auto properties2 = vk<PFN_vkGetPhysicalDeviceProperties2>(probe, "vkGetPhysicalDeviceProperties2");
+    std::vector<VkPhysicalDevice> devices;
+    bool known = enumerate && properties2 &&
+                 enumerate_vulkan(devices, [&](std::uint32_t* n, VkPhysicalDevice* p) { return enumerate(probe, n, p); }) >= 0;
+    for (auto device : devices) {
+      if (!known) break;
+      VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+      VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      p.pNext = &id;
+      properties2(device, &p);
+      // Without LUIDs nothing can be matched: name no adapter.
+      if (!id.deviceLUIDValid) known = false;
+      else {
+        std::array<std::uint8_t, 8> luid{};
+        std::copy(id.deviceLUID, id.deviceLUID + 8, luid.begin());
+        listed.push_back(luid);
+      }
+    }
+    if (auto destroy = vk<PFN_vkDestroyInstance>(probe, "vkDestroyInstance")) destroy(probe, nullptr);
+    if (!known) return {};
+  } catch (...) {
+    return {};
+  }
+  std::string names;
+  for (const auto& a : system)
+    if (std::find(listed.begin(), listed.end(), a.luid) == listed.end())
+      names += (names.empty() ? "" : " and ") + (a.name.empty() ? std::string("a display adapter") : a.name);
+  return names;
+}
 // On a failed instance creation, what the plain loader sees: its version and
 // every adapter a bare Vulkan 1.0 instance enumerates, with its driver's
 // Vulkan version, so a report names the GPU and driver (hybrid PCs list two).
@@ -179,7 +246,11 @@ VkResult VKAPI_CALL record_instance(const VkInstanceCreateInfo* ci,
   try {
     std::vector<std::string> names;
     remember(names, ci->enabledExtensionCount, ci->ppEnabledExtensionNames);
-    auto r = vk<PFN_vkCreateInstance>(nullptr, "vkCreateInstance")(ci, a, out);
+    // Venture asks for no layers here: any are the host XR stack's.
+    auto final = *ci;
+    xr::HostAddedVulkanLayers layers;
+    if (instance_through_xr) layers = xr::leave_out_host_added_vulkan_layers(final, "Venture's shared Vulkan instance");
+    auto r = vk<PFN_vkCreateInstance>(nullptr, "vkCreateInstance")(&final, a, out);
     if (r == VK_SUCCESS) { instance_enabled.swap(names); instance_recorded = true; }
     return r;
   } catch (...) {
@@ -201,6 +272,7 @@ VkResult VKAPI_CALL record_device(VkPhysicalDevice p,
                                   const VkDeviceCreateInfo* ci,
                                   const VkAllocationCallbacks* a,
                                   VkDevice* out) {
+  device_creation_result = VK_ERROR_OUT_OF_HOST_MEMORY;
   try {
     bool unified = false;
     // Consume the enabled chain while vkCreateDevice's input is alive. An XR
@@ -212,6 +284,7 @@ VkResult VKAPI_CALL record_device(VkPhysicalDevice p,
     remember(names, ci->enabledExtensionCount, ci->ppEnabledExtensionNames);
     auto r =
         vk<PFN_vkCreateDevice>(gpu.instance, "vkCreateDevice")(p, ci, a, out);
+    device_creation_result = r;
     if (r == VK_SUCCESS) {
       unified_image_layouts = unified;
       adopt_device(p, *out, std::move(names));
@@ -306,11 +379,6 @@ VkResult create_instance(const VkInstanceCreateInfo* requested,
   auto ci = *requested;
   auto names = union_names(ci.enabledExtensionCount, ci.ppEnabledExtensionNames,
                            instance_requirements);
-  // The desktop mirror window presents from this device (xr/desktop_mirror.h).
-  if (const auto& mirror = xr::mirror_instance_extensions();
-      !mirror.empty() && std::ranges::all_of(mirror, [](const char* n) { return host_vulkan_instance_extension(n); }))
-    for (const char* name : mirror)
-      if (std::ranges::none_of(names, [&](const char* n) { return std::strcmp(n, name) == 0; })) names.push_back(name);
   std::vector<std::string> legacy;
   ci.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
   ci.ppEnabledExtensionNames = names.data();
@@ -371,7 +439,10 @@ VkResult create_instance(const VkInstanceCreateInfo* requested,
         instance_recorded = false;
         result = VK_ERROR_INITIALIZATION_FAILED;
         *out = nullptr;
-        return create(host.instance, &info, out, &result);
+        instance_through_xr = true;
+        const auto created = create(host.instance, &info, out, &result);
+        instance_through_xr = false;
+        return created;
       };
       xr_result = attempt(plan.api_version);
       if (XR_SUCCEEDED(xr_result) && result == VK_ERROR_INCOMPATIBLE_DRIVER && plan.retry_version) {
@@ -425,9 +496,43 @@ VkResult select_device(VkInstance instance, VkPhysicalDevice* out) {
       info.vulkanInstance = instance;
       auto r = xr_proc<PFN_xrGetVulkanGraphicsDevice2KHR>(
           "xrGetVulkanGraphicsDevice2KHR")(host.instance, &info, out);
+      bool only_gpu = false;
       if (XR_FAILED(r)) {
+        // The runtime renders on one GPU. When Vulkan lists exactly one
+        // hardware GPU there is no other it could mean, so a refused query
+        // (SteamVR with a Pico headset: XR_ERROR_RUNTIME_FAILURE) uses that one;
+        // session creation still tells whether the runtime accepts it.
+        auto enumerate = vk<PFN_vkEnumeratePhysicalDevices>(instance, "vkEnumeratePhysicalDevices");
+        auto properties = vk<PFN_vkGetPhysicalDeviceProperties>(instance, "vkGetPhysicalDeviceProperties");
+        std::vector<VkPhysicalDevice> devices, hardware;
+        if (enumerate && properties &&
+            enumerate_vulkan(devices, [&](std::uint32_t* n, VkPhysicalDevice* p) { return enumerate(instance, n, p); }) >= 0)
+          for (auto p : devices) {
+            VkPhysicalDeviceProperties prop{};
+            properties(p, &prop);
+            if (prop.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) hardware.push_back(p);
+          }
+        if (hardware.size() == 1) {
+          VkPhysicalDeviceProperties prop{};
+          properties(hardware.front(), &prop);
+          log::warn("gfx", "{} refused the Vulkan GPU query ({}); using the only GPU Vulkan lists, {}", host.runtime_name,
+                    static_cast<int>(r), prop.deviceName);
+          *out = hardware.front();
+          only_gpu = true;
+        }
+      }
+      if (XR_FAILED(r) && !only_gpu) {
+        const auto adapters = describe_vulkan_adapters();
         log::error("gfx", "{} xrGetVulkanGraphicsDevice2KHR failed: {}; Vulkan on this PC: {}", host.runtime_name,
-                   static_cast<int>(r), describe_vulkan_adapters());
+                   static_cast<int>(r), adapters);
+        // A GPU the system has but Vulkan does not list (a driver without
+        // Vulkan, or a laptop's dedicated GPU while Windows runs Venture on the
+        // power-saving one) is likely the one the runtime renders on.
+        if (const auto missing = adapters_vulkan_misses(); !missing.empty())
+          device_failure = std::format(
+              "Vulkan does not list {}, which {} likely renders on. Install the current driver from its maker; "
+              "on a laptop, also set venture-runtime.exe to High performance in Windows' graphics settings",
+              missing, host.runtime_name);
         return VK_ERROR_INITIALIZATION_FAILED;
       }
     } else {
@@ -471,6 +576,19 @@ VkResult select_device(VkInstance instance, VkPhysicalDevice* out) {
               : prop.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated"
                                                                           : "other",
               vram >> 20, xr::host_xr().available ? "the XR runtime" : "Venture (first discrete GPU)");
+    // The driver by name and version ([facts]: kept whole in debug reports).
+    // One GPU family runs under different drivers (Adreno: Qualcomm's or
+    // Mesa's Turnip), whose capabilities pick different ANGLE paths.
+    const auto properties2 = vk<PFN_vkGetPhysicalDeviceProperties2>(instance, "vkGetPhysicalDeviceProperties2");
+    if (properties2 && prop.apiVersion >= VK_API_VERSION_1_2) {
+      VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+      VkPhysicalDeviceProperties2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+      properties2(*out, &query);
+      log::info("facts", "Host Vulkan driver: {} ({}), driver id {}, Vulkan {}.{}.{}, GPU {} (vendor {:#06x} device {:#x})",
+                driver.driverName, driver.driverInfo, int(driver.driverID), VK_API_VERSION_MAJOR(prop.apiVersion),
+                VK_API_VERSION_MINOR(prop.apiVersion), VK_API_VERSION_PATCH(prop.apiVersion), prop.deviceName,
+                prop.vendorID, prop.deviceID);
+    }
   } catch (const std::exception&) {
   }
   return VK_SUCCESS;
@@ -501,60 +619,109 @@ VkResult create_device(VkPhysicalDevice physical,
         std::ranges::none_of(names, [](const char* n) { return std::strcmp(n, shared_image_extension) == 0; }))
       names.push_back(shared_image_extension);
   }
-  if (const char* swapchain = xr::mirror_device_extension();
-      std::ranges::find(instance_enabled, "VK_KHR_surface") != instance_enabled.end() &&
-      std::ranges::any_of(extensions, [&](const auto& e) { return std::strcmp(e.extensionName, swapchain) == 0; }) &&
-      std::ranges::none_of(names, [&](const char* n) { return std::strcmp(n, swapchain) == 0; }))
-    names.push_back(swapchain);
   std::vector<std::string> legacy;
-  if (xr::host_xr().available) add_legacy_xr_requirements(true, names, legacy, extensions);
+  const bool legacy_ready = xr::host_xr().available &&
+      add_legacy_xr_requirements(true, names, legacy, extensions);
+  // Global queue priority (gfx/queue_priority.h).
+  QueuePriority priority;
+  if (apply_queue_priority(ci, extensions, priority) &&
+      std::ranges::none_of(names, [&](const char* n) { return std::strcmp(n, priority.extension) == 0; }))
+    names.push_back(priority.extension);
   ci.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
   ci.ppEnabledExtensionNames = names.data();
-  // The desktop mirror presents on a queue of its own (xr/desktop_mirror.h).
-  xr::MirrorQueueRequest mirror_queue;
-  if (xr::mirror_mode() != xr::MirrorMode::off &&
-      std::ranges::any_of(names, [](const char* n) { return std::strcmp(n, xr::mirror_device_extension()) == 0; })) {
-    auto get_families = vk<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(gpu.instance, "vkGetPhysicalDeviceQueueFamilyProperties");
-    std::uint32_t family_count = 0;
-    get_families(physical, &family_count, nullptr);
-    std::vector<VkQueueFamilyProperties> families(family_count);
-    get_families(physical, &family_count, families.data());
-    families.resize(family_count);
-    mirror_queue.add(families, ci);
-  }
+  const VkDeviceCreateInfo before_foveation = ci;
+  // Foveated rendering's shading-rate attachments (gfx/foveation_vulkan.h).
+  foveation::DeviceAdditions foveated;
+  foveation::add_to_device(loader(), gpu.instance, physical, ci, foveated);
+  ci = foveated.info;
+  // ANGLE enables samplerAnisotropy where the GPU has it (for
+  // GL_EXT_texture_filter_anisotropic); its samplers may then be raised. Read
+  // before creation: an XR runtime may append temporary feature nodes to the
+  // chain during it (record_device), which dangle once it returns.
+  bool anisotropy = ci.pEnabledFeatures && ci.pEnabledFeatures->samplerAnisotropy;
+  for (auto* next = static_cast<const VkBaseInStructure*>(ci.pNext); next; next = next->pNext)
+    if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
+      anisotropy |= reinterpret_cast<const VkPhysicalDeviceFeatures2*>(next)->features.samplerAnisotropy == VK_TRUE;
   VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-  try {
-    auto& host = xr::host_xr();
-    if (host.available) {
-      XrVulkanDeviceCreateInfoKHR info{XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
-      info.systemId = host.system;
-      info.pfnGetInstanceProcAddr = recording_gipa;
-      info.vulkanPhysicalDevice = physical;
-      info.vulkanCreateInfo = &ci;
-      info.vulkanAllocator = alloc;
-      device_recorded = false;
-      auto xr_result = xr_proc<PFN_xrCreateVulkanDeviceKHR>(
-          "xrCreateVulkanDeviceKHR")(host.instance, &info, out, &result);
-      if (XR_FAILED(xr_result)) {
-        log::error("gfx", "xrCreateVulkanDeviceKHR failed: {}",
-                   static_cast<int>(xr_result));
-        return VK_ERROR_INITIALIZATION_FAILED;
-      }
-      if (result == VK_SUCCESS && !device_recorded) {
-        log::info("gfx", "The XR runtime created the Vulkan device itself; using the requested extensions");
-        std::vector<std::string> requested;
-        remember(requested, ci.enabledExtensionCount, ci.ppEnabledExtensionNames);
-        adopt_device(physical, *out, std::move(requested));
-      }
-    } else
-      result = record_device(physical, &ci, alloc, out);
-  } catch (const std::exception& e) {
-    log::error("gfx", "{}", e.what());
-    return VK_ERROR_INITIALIZATION_FAILED;
-  }
+  auto attempt = [&]() -> bool {
+    try {
+      auto& host = xr::host_xr();
+      if (host.available) {
+        XrVulkanDeviceCreateInfoKHR info{XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
+        info.systemId = host.system;
+        info.pfnGetInstanceProcAddr = recording_gipa;
+        info.vulkanPhysicalDevice = physical;
+        info.vulkanCreateInfo = &ci;
+        info.vulkanAllocator = alloc;
+        device_recorded = false;
+        device_creation_result.reset();
+        auto xr_result = xr_proc<PFN_xrCreateVulkanDeviceKHR>(
+            "xrCreateVulkanDeviceKHR")(host.instance, &info, out, &result);
+        if (XR_FAILED(xr_result)) {
+          // SteamVR can report XR_ERROR_RUNTIME_FAILURE on device creation.
+          // Preserve a failed driver call so the normal queue priority retry
+          // below can run. The XR output parameters are undefined on failure.
+          if (device_creation_result && *device_creation_result != VK_SUCCESS && !device_recorded &&
+              (xr_result == XR_ERROR_RUNTIME_FAILURE || xr_result == XR_ERROR_VALIDATION_FAILURE)) {
+            result = *device_creation_result;
+            log::warn("gfx", "{} xrCreateVulkanDeviceKHR returned {} after vkCreateDevice returned {}",
+                      host.runtime_name, int(xr_result), int(result));
+            return true;
+          }
+          // A refusal before vkCreateDevice (#231) can use enable1 on
+          // the same GPU with the runtime's full device requirements.
+          if (legacy_ready && !device_creation_result &&
+              (xr_result == XR_ERROR_VALIDATION_FAILURE || xr_result == XR_ERROR_HANDLE_INVALID ||
+               xr_result == XR_ERROR_RUNTIME_FAILURE)) {
+            log::warn("gfx", "{} refused xrCreateVulkanDeviceKHR ({}); using XR_KHR_vulkan_enable",
+                      host.runtime_name, static_cast<int>(xr_result));
+            result = record_device(physical, &ci, alloc, out);
+            device_through_xr = result == VK_SUCCESS;
+            return true;
+          }
+          log::error("gfx", "xrCreateVulkanDeviceKHR failed: {}",
+                     static_cast<int>(xr_result));
+          return false;
+        }
+        device_through_xr = result == VK_SUCCESS;
+        if (result == VK_SUCCESS && !device_recorded) {
+          log::info("gfx", "The XR runtime created the Vulkan device itself; using the requested extensions");
+          std::vector<std::string> requested;
+          remember(requested, ci.enabledExtensionCount, ci.ppEnabledExtensionNames);
+          adopt_device(physical, *out, std::move(requested));
+        }
+      } else
+        result = record_device(physical, &ci, alloc, out);
+    } catch (const std::exception& e) {
+      log::error("gfx", "{}", e.what());
+      return false;
+    }
+    return true;
+  };
+  if (!attempt()) return VK_ERROR_INITIALIZATION_FAILED;
+  if (priority.applied && result != VK_SUCCESS) {
+    log::warn("gfx", "Queue priority {}: device creation returned {}; creating it without the priority",
+              queue_priority_name(priority.level), int(result));
+    ci = before_foveation;
+    drop_queue_priority(ci, names, priority);
+    foveation::add_to_device(loader(), gpu.instance, physical, ci, foveated);
+    ci = foveated.info;
+    if (!attempt()) return VK_ERROR_INITIALIZATION_FAILED;
+  } else if (priority.applied && result == VK_SUCCESS)
+    log::info("gfx", "Queue priority {} granted ({})", queue_priority_name(priority.level), priority.extension);
   if (result == VK_SUCCESS) {
     gpu.device = *out;
-    mirror_queue.created(*out);
+    foveation::register_device(*out, physical, loader(), gpu.instance,
+                               vk<PFN_vkGetDeviceProcAddr>(gpu.instance, "vkGetDeviceProcAddr"), foveated.added,
+                               foveated.density, foveated.host_copy, false, foveated.density);
+    multiview_resolve::register_device(*out, physical, loader(), gpu.instance,
+                                       vk<PFN_vkGetDeviceProcAddr>(gpu.instance, "vkGetDeviceProcAddr"),
+                                       std::span(ci.pQueueCreateInfos, ci.queueCreateInfoCount));
+    VkPhysicalDeviceProperties properties{};
+    VkPhysicalDeviceFeatures features{};
+    vk<PFN_vkGetPhysicalDeviceProperties>(gpu.instance, "vkGetPhysicalDeviceProperties")(physical, &properties);
+    features.samplerAnisotropy = anisotropy;
+    set_angle_anisotropy(anisotropy_level(properties, features));
   }
   return result;
 }
@@ -655,7 +822,8 @@ void create_direct() {
   }
   VkPhysicalDevice p{};
   if (select_device(instance, &p) != VK_SUCCESS)
-    throw std::runtime_error("No Vulkan physical device");
+    throw std::runtime_error(device_failure.empty() ? "No Vulkan physical device"
+                                                    : "No Vulkan physical device: " + device_failure);
   auto get_families = vk<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
       instance, "vkGetPhysicalDeviceQueueFamilyProperties");
   std::uint32_t count = 0;
@@ -698,9 +866,30 @@ void publish_host_gpu() {
   HostGpu host;
   std::memcpy(host.device_uuid.data(), id.deviceUUID, VK_UUID_SIZE);
   std::memcpy(host.driver_uuid.data(), id.driverUUID, VK_UUID_SIZE);
+  host.vendor_id = query.properties.vendorID;
+  host.device_id = query.properties.deviceID;
+  host.driver_version = query.properties.driverVersion;
+  // Prefer this physical device when FFmpeg creates its independent
+  // Vulkan device. Creating every preceding GPU can wake a sleeping GPU.
+  if (auto enumerate = vk<PFN_vkEnumeratePhysicalDevices>(gpu.instance, "vkEnumeratePhysicalDevices")) {
+    std::vector<VkPhysicalDevice> devices;
+    if (enumerate_vulkan(devices, [&](std::uint32_t* n, VkPhysicalDevice* p) {
+          return enumerate(gpu.instance, n, p);
+        }) >= 0) {
+      auto current = std::ranges::find(devices, gpu.physical_device);
+      if (current != devices.end()) {
+        host.vulkan_adapter = int(current - devices.begin());
+        host.vulkan_adapter_count = int(devices.size());
+      }
+    }
+  }
+  const bool sharing = std::ranges::find(device_enabled, shared_image_extension) != device_enabled.end();
+#ifdef _WIN32
+  host.dxgi_adapter = dxgi_adapter_index(id);
+  if (sharing) probe_d3d11_images(host, id, gpu.get_instance_proc_addr, gpu.instance, gpu.physical_device);
+#endif
   set_host_gpu(host);
-  note_shared_image_device(gpu.device,
-                           std::ranges::find(device_enabled, shared_image_extension) != device_enabled.end());
+  note_shared_image_device(gpu.device, sharing);
 }
 }  // namespace
 GpuDevice& gpu_device_state() { return gpu; }
@@ -740,6 +929,7 @@ GpuDevice& gpu_device() {
       throw std::runtime_error("Graphics device has no reported queue");
     register_queue_probe();
     xr::log_loaded_vulkan_layers();
+    injected_modules::log_loaded();
     publish_host_gpu();
   });
   return gpu;
@@ -761,6 +951,10 @@ const std::vector<std::string>& enabled_gpu_device_extensions() {
   return device_enabled;
 }
 bool gpu_unified_image_layouts_enabled() { return unified_image_layouts; }
+bool gpu_device_through_xr() {
+  std::lock_guard lock(creation_lock);
+  return device_through_xr;
+}
 bool host_vulkan_instance_extension(std::string_view name) {
   if (!loader()) return false;
   auto enumerate = vk<PFN_vkEnumerateInstanceExtensionProperties>(
@@ -840,6 +1034,8 @@ bool borrow_angle_device(VkInstance i, VkPhysicalDevice p, VkDevice d,
 void discard_angle_device() {
   std::lock_guard lock(creation_lock);
   if (gpu.device) release_pipeline_device(gpu.device);
+  if (gpu.device) foveation::release_device(gpu.device);
+  if (gpu.device) multiview_resolve::release_device(gpu.device);
   gpu.instance = nullptr;
   gpu.physical_device = nullptr;
   gpu.device = nullptr;

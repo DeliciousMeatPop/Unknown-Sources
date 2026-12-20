@@ -10,15 +10,12 @@ import java.util.regex.Pattern;
 final class Linkage {
     private Linkage() {}
 
-    static final Pattern INACCESSIBLE_SUPER = Pattern.compile("cannot access its (?:abstract )?super(?:class|interface) (\\S+)");
-    // HotSpot's module system refuses an app class that extends or implements a class in a package
-    // its JDK module does not export. A library that bundles a copy of the JDK's own internals
-    // (a Blu-ray player's java.awt peers, an XML stack's com.sun classes) has such classes. ART has no
-    // modules and loads a class only when it is used, so they never fail unless the app reaches them.
-    static final Pattern UNEXPORTED_SUPER = Pattern.compile(
-        "cannot access class (\\S+) \\(in module \\S+\\) because module \\S+ does not export");
-    // The same bundled copies can subclass a JDK class that is final in this JDK.
-    static final Pattern FINAL_SUPER = Pattern.compile("cannot inherit from final class (\\S+)");
+    // The class an app class could not link against. A JDK module that owns the package of a class
+    // the APK bundles hides the app's copy, which ART would use (4XVR ships the JDK's XML, naming and
+    // Kerberos classes, upstream #197; a Blu-ray player's java.awt peers); HotSpot then reports it
+    // inaccessible, unexported, final or sealed. ART has no modules and links a class when it is used.
+    static final Pattern UNLINKABLE_CLASS = Pattern.compile("cannot access its (?:abstract )?super(?:class|interface) (\\S+)"
+        + "|cannot access class (\\S+) \\(in (?:unnamed )?module|cannot inherit from (?:final|sealed) class (\\S+)");
 
     static boolean deferred(Map<?, ?> f, Set<String> frameworkClasses) {
         // A missing framework method or field fails only the call that reaches it, as on ART.
@@ -36,18 +33,11 @@ final class Linkage {
             // ART links a class when it is first used and fails it then. An app class that cannot
             // access another app class (Alcove's media-compat classes extend a package-private
             // Stub in another package) is the app's own; an inaccessible framework class is ours.
-            if ("java.lang.IllegalAccessError".equals(kind)) {
-                Matcher m = INACCESSIBLE_SUPER.matcher(detail);
-                boolean found = m.find();
-                if (!found) {
-                    m = UNEXPORTED_SUPER.matcher(detail);
-                    found = m.find();
-                }
-                return found && !frameworkClasses.contains(m.group(1).replace('.', '/'));
-            }
-            if ("java.lang.IncompatibleClassChangeError".equals(kind)) {
-                Matcher m = FINAL_SUPER.matcher(detail);
-                return m.find() && !frameworkClasses.contains(m.group(1).replace('.', '/'));
+            if ("java.lang.IllegalAccessError".equals(kind) || "java.lang.IncompatibleClassChangeError".equals(kind)) {
+                Matcher m = UNLINKABLE_CLASS.matcher(detail);
+                if (!m.find()) return false;
+                String other = m.group(1) != null ? m.group(1) : m.group(2) != null ? m.group(2) : m.group(3);
+                return !frameworkClasses.contains(other.replace('.', '/'));
             }
             return "java.lang.NoClassDefFoundError".equals(kind) || "java.lang.ClassNotFoundException".equals(kind)
                 || "java.lang.VerifyError".equals(kind);

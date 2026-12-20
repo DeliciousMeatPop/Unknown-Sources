@@ -8,6 +8,7 @@
 #include <vector>
 #include "common/log.h"
 #include "gfx/angle.h"
+#include "gfx/shared_texture.h"
 #include "hle/egl/egl.h"
 #include "java/jvm.h"
 
@@ -115,6 +116,76 @@ jstring JNICALL query_string(JNIEnv* env, jclass, jlong d, jint name) {
     return text ? env->NewStringUTF(text) : nullptr;
   });
 }
+jboolean JNICALL get_configs(JNIEnv* env, jclass, jlong display, jlongArray configs, jintArray count) {
+  return guarded(env, [&]() -> jboolean {
+    const jsize capacity = configs ? env->GetArrayLength(configs) : 0;
+    std::vector<EGLConfig> result(capacity);
+    EGLint n = 0;
+    auto ok = gfx::egl_host_api().get_configs(pointer<EGLDisplay>(display), configs ? result.data() : nullptr, capacity, &n);
+    if (ok) {
+      env->SetIntArrayRegion(count, 0, 1, &n);
+      if (configs) {
+        std::vector<jlong> handles;
+        for (int i = 0; i < std::min(n, capacity); ++i) handles.push_back(reinterpret_cast<std::uintptr_t>(result[i]));
+        if (!env->ExceptionCheck()) env->SetLongArrayRegion(configs, 0, handles.size(), handles.data());
+      }
+    }
+    return ok;
+  });
+}
+jboolean JNICALL get_config_attrib(JNIEnv* env, jclass, jlong d, jlong c, jint attribute, jintArray value) {
+  return guarded(env, [&]() -> jboolean {
+    EGLint result = 0;
+    auto ok = gfx::egl_host_api().get_config_attrib(pointer<EGLDisplay>(d), pointer<EGLConfig>(c), attribute, &result);
+    if (ok) env->SetIntArrayRegion(value, 0, 1, &result);
+    return ok;
+  });
+}
+// The window is a Surface's native window (Surface.ventureNativeWindow), the
+// value ANativeWindow_fromSurface gives native code.
+jlong JNICALL create_window(JNIEnv* env, jclass, jlong display, jlong config, jlong window, jintArray attrs) {
+  return guarded(env, [&]() -> jlong {
+    auto a = attributes(env, attrs);
+    return reinterpret_cast<std::uintptr_t>(gfx::egl_host_api().create_window(
+        pointer<EGLDisplay>(display), pointer<EGLConfig>(config), static_cast<std::uint64_t>(window), a.data()));
+  });
+}
+jboolean JNICALL presentation_time(JNIEnv* env, jclass, jlong d, jlong s, jlong time) {
+  return guarded(env, [&]() -> jboolean {
+    return gfx::egl_host_api().presentation_time(pointer<EGLDisplay>(d), pointer<EGLSurface>(s), time);
+  });
+}
+jboolean JNICALL swap_buffers(JNIEnv* env, jclass, jlong d, jlong s) {
+  return guarded(env, [&]() -> jboolean { return gfx::egl_host_api().swap_buffers(pointer<EGLDisplay>(d), pointer<EGLSurface>(s)); });
+}
+jboolean JNICALL swap_interval(JNIEnv* env, jclass, jlong d, jint interval) {
+  return guarded(env, [&]() -> jboolean { return gfx::egl_host_api().swap_interval(pointer<EGLDisplay>(d), interval); });
+}
+jboolean JNICALL query_surface(JNIEnv* env, jclass, jlong d, jlong s, jint attribute, jintArray value) {
+  return guarded(env, [&]() -> jboolean {
+    EGLint result = 0;
+    auto ok = gfx::egl_host_api().query_surface(pointer<EGLDisplay>(d), pointer<EGLSurface>(s), attribute, &result);
+    if (ok) env->SetIntArrayRegion(value, 0, 1, &result);
+    return ok;
+  });
+}
+jboolean JNICALL surface_attrib(JNIEnv* env, jclass, jlong d, jlong s, jint attribute, jint value) {
+  return guarded(env, [&]() -> jboolean {
+    return gfx::egl_host_api().surface_attrib(pointer<EGLDisplay>(d), pointer<EGLSurface>(s), attribute, value);
+  });
+}
+jboolean JNICALL release_thread(JNIEnv* env, jclass) {
+  return guarded(env, [&]() -> jboolean { return gfx::egl_host_api().release_thread(); });
+}
+jboolean JNICALL bind_api(JNIEnv* env, jclass, jint api) {
+  return guarded(env, [&]() -> jboolean { return gfx::egl_host_api().bind_api(static_cast<EGLenum>(api)); });
+}
+jboolean JNICALL wait_gl(JNIEnv* env, jclass) {
+  return guarded(env, [&]() -> jboolean { return gfx::egl_host_api().wait_gl(); });
+}
+jboolean JNICALL wait_native(JNIEnv* env, jclass, jint engine) {
+  return guarded(env, [&]() -> jboolean { return gfx::egl_host_api().wait_native(engine); });
+}
 
 // android.opengl.GLES20 on the thread's current context. Java checked arrays
 // and buffers; these only move data.
@@ -153,18 +224,23 @@ class Storage {
 };
 void JNICALL gl_names(JNIEnv* env, jclass, jint op, jint n, jintArray names, jint offset) {
   std::vector<GLuint> values(n);
-  if (op >= 4) env->GetIntArrayRegion(names, offset, n, reinterpret_cast<jint*>(values.data()));
+  if (op & 4) env->GetIntArrayRegion(names, offset, n, reinterpret_cast<jint*>(values.data()));
   switch (op) {
     case 0: GL(PFNGLGENTEXTURESPROC, glGenTextures)(n, values.data()); break;
     case 1: GL(PFNGLGENBUFFERSPROC, glGenBuffers)(n, values.data()); break;
     case 2: GL(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers)(n, values.data()); break;
     case 3: GL(PFNGLGENRENDERBUFFERSPROC, glGenRenderbuffers)(n, values.data()); break;
-    case 4: GL(PFNGLDELETETEXTURESPROC, glDeleteTextures)(n, values.data()); break;
+    case 4:
+      GL(PFNGLDELETETEXTURESPROC, glDeleteTextures)(n, values.data());
+      gfx::external_textures_deleted(n, values.data());
+      break;
     case 5: GL(PFNGLDELETEBUFFERSPROC, glDeleteBuffers)(n, values.data()); break;
     case 6: GL(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers)(n, values.data()); break;
     case 7: GL(PFNGLDELETERENDERBUFFERSPROC, glDeleteRenderbuffers)(n, values.data()); break;
+    case 8: GL(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays)(n, values.data()); break;
+    case 12: GL(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays)(n, values.data()); break;
   }
-  if (op < 4) env->SetIntArrayRegion(names, offset, n, reinterpret_cast<const jint*>(values.data()));
+  if (!(op & 4)) env->SetIntArrayRegion(names, offset, n, reinterpret_cast<const jint*>(values.data()));
 }
 void JNICALL gl_integers(JNIEnv* env, jclass, jint op, jint a, jint b, jintArray params, jint offset) {
   // A query writes as many values as its name needs (GL_VIEWPORT 4); values it
@@ -173,21 +249,61 @@ void JNICALL gl_integers(JNIEnv* env, jclass, jint op, jint a, jint b, jintArray
   GLint values[64]{};
   env->GetIntArrayRegion(params, offset, count, values);
   switch (op) {
-    case 0: GL(PFNGLGETINTEGERVPROC, glGetIntegerv)(a, values); break;
+    case 0:
+      // The guest extension list is filtered and can include emulated formats.
+      // Keep the count consistent with both Java and native glGetStringi.
+      if (a == GL_NUM_EXTENSIONS) values[0] = gfx::gles_host_extension_count();
+      else GL(PFNGLGETINTEGERVPROC, glGetIntegerv)(a, values);
+      break;
     case 1: GL(PFNGLGETSHADERIVPROC, glGetShaderiv)(a, b, values); break;
     case 2: GL(PFNGLGETPROGRAMIVPROC, glGetProgramiv)(a, b, values); break;
     case 3: GL(PFNGLGETTEXPARAMETERIVPROC, glGetTexParameteriv)(a, b, values); break;
+    case 4: {
+      GLboolean flags[64]{};
+      GL(PFNGLGETBOOLEANVPROC, glGetBooleanv)(a, flags);
+      for (jsize i = 0; i < count; ++i) values[i] = flags[i] ? 1 : 0;
+      break;
+    }
   }
   env->SetIntArrayRegion(params, offset, count, values);
 }
+void JNICALL gl_integer_vectors(JNIEnv* env, jclass, jint components, jint location, jint count, jintArray values,
+                                jint offset) {
+  if (!values || offset < 0 || count < 0 || components < 0 || components > 4 ||
+      (env->GetArrayLength(values) - offset) / std::max(components, 1) < count) return;
+  // Most frame processors send just one vector or sampler per uniform.
+  // Keep that path allocation-free.
+  guarded(env, [&] {
+    auto n = count * std::max(components, 1);
+    GLint local[16];
+    std::vector<GLint> large;
+    if (n > 16) large.resize(n);
+    auto* data = n > 16 ? large.data() : local;
+    env->GetIntArrayRegion(values, offset, n, data);
+    if (env->ExceptionCheck()) return 0;
+    switch (components) {
+      case 0: GL(PFNGLDRAWBUFFERSPROC, glDrawBuffers)(count, reinterpret_cast<const GLenum*>(data)); break;
+      case 1: GL(PFNGLUNIFORM1IVPROC, glUniform1iv)(location, count, data); break;
+      case 2: GL(PFNGLUNIFORM2IVPROC, glUniform2iv)(location, count, data); break;
+      case 3: GL(PFNGLUNIFORM3IVPROC, glUniform3iv)(location, count, data); break;
+      case 4: GL(PFNGLUNIFORM4IVPROC, glUniform4iv)(location, count, data); break;
+    }
+    return 0;
+  });
+}
 void JNICALL gl_floats(JNIEnv* env, jclass, jint op, jint location, jint count, jboolean transpose, jfloatArray value,
                        jint offset) {
-  std::vector<GLfloat> values(static_cast<std::size_t>(count) * (op == 0 ? 16 : op == 1 ? 4 : 1));
+  static constexpr int components[]{16, 4, 1, 3, 9, 2};
+  if (op < 0 || op >= int(std::size(components)) || count < 0) return;
+  std::vector<GLfloat> values(static_cast<std::size_t>(count) * components[op]);
   env->GetFloatArrayRegion(value, offset, static_cast<jsize>(values.size()), values.data());
   switch (op) {
     case 0: GL(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv)(location, count, transpose, values.data()); break;
     case 1: GL(PFNGLUNIFORM4FVPROC, glUniform4fv)(location, count, values.data()); break;
     case 2: GL(PFNGLUNIFORM1FVPROC, glUniform1fv)(location, count, values.data()); break;
+    case 3: GL(PFNGLUNIFORM3FVPROC, glUniform3fv)(location, count, values.data()); break;
+    case 4: GL(PFNGLUNIFORMMATRIX3FVPROC, glUniformMatrix3fv)(location, count, transpose, values.data()); break;
+    case 5: GL(PFNGLUNIFORM2FVPROC, glUniform2fv)(location, count, values.data()); break;
   }
 }
 void JNICALL gl_memory(JNIEnv* env, jclass, jint op, jint a, jint b, jint c, jint d, jint e, jint f, jint g, jint h,
@@ -229,11 +345,41 @@ jstring JNICALL gl_program_log(JNIEnv* env, jclass, jint program) {
 jstring JNICALL gl_shader_log(JNIEnv* env, jclass, jint shader) {
   return info_log(env, shader, GL(PFNGLGETSHADERIVPROC, glGetShaderiv), GL(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog));
 }
+jbyteArray JNICALL gl_active_variable(JNIEnv* env, jclass, jboolean uniform, jint program, jint index, jint bufsize,
+                                      jintArray out) {
+  return guarded(env, [&]() -> jbyteArray {
+    GLint longest = 0;
+    GL(PFNGLGETPROGRAMIVPROC, glGetProgramiv)(program, uniform ? GL_ACTIVE_UNIFORM_MAX_LENGTH : GL_ACTIVE_ATTRIBUTE_MAX_LENGTH,
+                                             &longest);
+    const GLsizei capacity = bufsize >= 0 ? bufsize : std::max(longest, 1);
+    std::vector<char> name(static_cast<std::size_t>(std::max(capacity, 1)));
+    GLsizei length = 0;
+    GLint size = 0;
+    GLenum type = 0;
+    if (uniform)
+      GL(PFNGLGETACTIVEUNIFORMPROC, glGetActiveUniform)(program, index, capacity, &length, &size, &type, name.data());
+    else
+      GL(PFNGLGETACTIVEATTRIBPROC, glGetActiveAttrib)(program, index, capacity, &length, &size, &type, name.data());
+    const jint values[]{length, size, static_cast<jint>(type)};
+    env->SetIntArrayRegion(out, 0, 3, values);
+    const auto bytes = static_cast<jsize>(std::min<std::size_t>(capacity, std::size_t(length) + 1));
+    auto result = env->NewByteArray(capacity > 0 ? bytes : 0);
+    if (result && capacity > 0) {
+      env->SetByteArrayRegion(result, 0, bytes, reinterpret_cast<const jbyte*>(name.data()));
+    }
+    return result;
+  });
+}
 jint JNICALL gl_attrib_location(JNIEnv* env, jclass, jint program, jstring name) {
   return GL(PFNGLGETATTRIBLOCATIONPROC, glGetAttribLocation)(program, utf8(env, name).c_str());
 }
 jint JNICALL gl_uniform_location(JNIEnv* env, jclass, jint program, jstring name) {
   return GL(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation)(program, utf8(env, name).c_str());
+}
+void JNICALL gl_bind_texture(JNIEnv* env, jclass, jint target, jint texture) {
+  if (target == GL_TEXTURE_EXTERNAL_OES)
+    guarded(env, [&] { return gfx::bind_external_texture(texture); });
+  else GL(PFNGLBINDTEXTUREPROC, glBindTexture)(target, texture);
 }
 void JNICALL gl_bind_attrib_location(JNIEnv* env, jclass, jint program, jint index, jstring name) {
   GL(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation)(program, index, utf8(env, name).c_str());
@@ -260,6 +406,12 @@ jstring JNICALL get_string(JNIEnv* env, jclass, jint name) {
     return value ? env->NewStringUTF(reinterpret_cast<const char*>(value)) : nullptr;
   });
 }
+jstring JNICALL get_string_i(JNIEnv* env, jclass, jint name, jint index) {
+  return guarded(env, [&]() -> jstring {
+    const auto* value = gfx::gles_host_string_i(name, static_cast<GLuint>(index));
+    return value ? env->NewStringUTF(reinterpret_cast<const char*>(value)) : nullptr;
+  });
+}
 void register_natives(JNIEnv* env) {
   auto cls = env->FindClass("android/opengl/EGL14");
   if (!cls) return;
@@ -272,7 +424,14 @@ void register_natives(JNIEnv* env) {
     METHOD("terminate", "(J)Z", terminate), METHOD("eglGetError", "()I", get_error),
     METHOD("currentDisplay", "()J", current_display), METHOD("currentContext", "()J", current_context),
     METHOD("currentSurface", "(I)J", current_surface), METHOD("queryContext", "(JJI[I)Z", query_context),
-    METHOD("queryString", "(JI)Ljava/lang/String;", query_string)};
+    METHOD("queryString", "(JI)Ljava/lang/String;", query_string),
+    METHOD("getConfigs", "(J[J[I)Z", get_configs), METHOD("getConfigAttrib", "(JJI[I)Z", get_config_attrib),
+    METHOD("createWindow", "(JJJ[I)J", create_window), METHOD("swapBuffers", "(JJ)Z", swap_buffers),
+    METHOD("presentationTime", "(JJJ)Z", presentation_time),
+    METHOD("swapInterval", "(JI)Z", swap_interval), METHOD("querySurface", "(JJI[I)Z", query_surface),
+    METHOD("surfaceAttrib", "(JJII)Z", surface_attrib), METHOD("eglReleaseThread", "()Z", release_thread),
+    METHOD("eglBindAPI", "(I)Z", bind_api), METHOD("eglWaitGL", "()Z", wait_gl),
+    METHOD("eglWaitNative", "(I)Z", wait_native)};
   env->RegisterNatives(cls, egl, std::size(egl));
   env->DeleteLocalRef(cls);
   if (env->ExceptionCheck()) return;
@@ -283,10 +442,12 @@ void register_natives(JNIEnv* env) {
     METHOD("glGetError", "()I", get_gl_error),
     METHOD("names", "(II[II)V", gl_names), METHOD("integers", "(III[II)V", gl_integers),
     METHOD("floats", "(IIIZ[FI)V", gl_floats), METHOD("memory", "(IIIIIIIIILjava/lang/Object;I)V", gl_memory),
+    METHOD("integerVectors", "(III[II)V", gl_integer_vectors),
     METHOD("attribPointer", "(IIIZILjava/nio/Buffer;I)V", gl_attrib_pointer),
     METHOD("shaderSource", "(ILjava/lang/String;)V", gl_shader_source),
     METHOD("glGetProgramInfoLog", "(I)Ljava/lang/String;", gl_program_log),
     METHOD("glGetShaderInfoLog", "(I)Ljava/lang/String;", gl_shader_log),
+    METHOD("activeVariable", "(ZIII[I)[B", gl_active_variable),
     METHOD("glGetAttribLocation", "(ILjava/lang/String;)I", gl_attrib_location),
     METHOD("glGetUniformLocation", "(ILjava/lang/String;)I", gl_uniform_location),
     METHOD("glBindAttribLocation", "(IILjava/lang/String;)V", gl_bind_attrib_location),
@@ -297,11 +458,13 @@ void register_natives(JNIEnv* env) {
     FORWARD(glBindBuffer, "(II)V", PFNGLBINDBUFFERPROC, void, jint, jint),
     FORWARD(glBindFramebuffer, "(II)V", PFNGLBINDFRAMEBUFFERPROC, void, jint, jint),
     FORWARD(glBindRenderbuffer, "(II)V", PFNGLBINDRENDERBUFFERPROC, void, jint, jint),
-    FORWARD(glBindTexture, "(II)V", PFNGLBINDTEXTUREPROC, void, jint, jint),
+    METHOD("glBindTexture", "(II)V", gl_bind_texture),
     FORWARD(glBlendFunc, "(II)V", PFNGLBLENDFUNCPROC, void, jint, jint),
     FORWARD(glCheckFramebufferStatus, "(I)I", PFNGLCHECKFRAMEBUFFERSTATUSPROC, jint, jint),
     FORWARD(glClear, "(I)V", PFNGLCLEARPROC, void, jint),
     FORWARD(glClearColor, "(FFFF)V", PFNGLCLEARCOLORPROC, void, jfloat, jfloat, jfloat, jfloat),
+    FORWARD(glClearDepthf, "(F)V", PFNGLCLEARDEPTHFPROC, void, jfloat),
+    FORWARD(glGenerateMipmap, "(I)V", PFNGLGENERATEMIPMAPPROC, void, jint),
     FORWARD(glColorMask, "(ZZZZ)V", PFNGLCOLORMASKPROC, void, jboolean, jboolean, jboolean, jboolean),
     FORWARD(glCompileShader, "(I)V", PFNGLCOMPILESHADERPROC, void, jint),
     FORWARD(glCreateProgram, "()I", PFNGLCREATEPROGRAMPROC, jint),
@@ -330,12 +493,23 @@ void register_natives(JNIEnv* env) {
     FORWARD(glUniform1f, "(IF)V", PFNGLUNIFORM1FPROC, void, jint, jfloat),
     FORWARD(glUniform1i, "(II)V", PFNGLUNIFORM1IPROC, void, jint, jint),
     FORWARD(glUniform2f, "(IFF)V", PFNGLUNIFORM2FPROC, void, jint, jfloat, jfloat),
+    FORWARD(glUniform2i, "(III)V", PFNGLUNIFORM2IPROC, void, jint, jint, jint),
+    FORWARD(glUniform3f, "(IFFF)V", PFNGLUNIFORM3FPROC, void, jint, jfloat, jfloat, jfloat),
+    FORWARD(glValidateProgram, "(I)V", PFNGLVALIDATEPROGRAMPROC, void, jint),
     FORWARD(glUniform4f, "(IFFFF)V", PFNGLUNIFORM4FPROC, void, jint, jfloat, jfloat, jfloat, jfloat),
     FORWARD(glUseProgram, "(I)V", PFNGLUSEPROGRAMPROC, void, jint),
     FORWARD(glViewport, "(IIII)V", PFNGLVIEWPORTPROC, void, jint, jint, jint, jint)};
-#undef FORWARD
   env->RegisterNatives(cls, gl, std::size(gl));
   env->DeleteLocalRef(cls);
+  if (env->ExceptionCheck()) return;
+  cls = env->FindClass("android/opengl/GLES30");
+  if (!cls) return;
+  const JNINativeMethod gl30[]{METHOD("glGetStringi", "(II)Ljava/lang/String;", get_string_i),
+                              FORWARD(glBindVertexArray, "(I)V", PFNGLBINDVERTEXARRAYPROC, void, jint),
+                              FORWARD(glReadBuffer, "(I)V", PFNGLREADBUFFERPROC, void, jint)};
+  env->RegisterNatives(cls, gl30, std::size(gl30));
+  env->DeleteLocalRef(cls);
+#undef FORWARD
 #undef METHOD
 }
 }

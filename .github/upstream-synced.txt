@@ -1,7 +1,1 @@
-# The newest STABLE release of upstream Venture (Villagers654/Venture) that this fork has taken in.
-# Policy: stable releases (tags with no "-", like v0.2.5.2) are merged whole. Pre-releases (alpha, rc)
-# are never merged whole; only standalone fixes are ported from them, one commit at a time.
-# The Release workflow compares upstream's newest stable tag with the first non-comment line below.
-# If they differ, the release waits for your approval. After merging the new stable release, put its
-# tag here (the version alone, no "v").
-0.2.5.2
+0.3.0

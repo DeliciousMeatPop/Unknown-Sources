@@ -2,31 +2,33 @@
 #include "hle/openxr/state.h"
 #include "gfx/shared_image_import.h"
 #include <array>
+#include <memory>
 
 namespace venture::hle::openxr {
-// CPU pixels into an internal guest swapchain (one made by create_swapchain with
-// surface = true) on the session's Vulkan device: a mapped staging buffer, a
-// buffer-to-image copy into image 0, and that image published as released, so
-// ordinary presentation carries it to the host like any guest image.
+// Publish CPU pixels or a shared GPU picture to image 0 of an internal
+// Surface swapchain. Ordinary presentation carries it to the host.
 class ImageUpload {
  public:
   ImageUpload() = default;
   ImageUpload(const ImageUpload&) = delete;
   ImageUpload& operator=(const ImageUpload&) = delete;
   ~ImageUpload();
-  // Room for width * height RGBA8 pixels.
-  XrResult initialize(std::uint32_t width, std::uint32_t height);
+  // CPU-only producers can allocate their staging buffer up front. A
+  // Surface normally uses only GPU pictures, so defer it until needed.
+  XrResult initialize(std::uint32_t width, std::uint32_t height, bool stage = true);
+  XrResult ensure_staging();
   std::uint8_t* pixels() const { return static_cast<std::uint8_t*>(mapped_); }
-  // Copies the staging pixels into the whole of the chain's image 0 and releases it.
+  // Copies the staging pixels (or clears an empty Surface) into image 0.
   XrResult publish(Swapchain& chain);
   // Whether publish(chain, image) can import pictures from the media
   // decoder's device: the session device enables the import extension.
   bool imports_shared_images() const { return shared_images_; }
   // Copies a same-size shared image (gfx/shared_image.h) into image 0 on the
   // GPU and releases it; XR_ERROR_VALIDATION_FAILURE when it cannot be used.
-  XrResult publish(Swapchain& chain, const gfx::SharedImage& image);
+  XrResult publish(Swapchain& chain, const std::shared_ptr<const gfx::SharedImage>& image);
  private:
-  XrResult submit();
+  XrResult submit(const std::shared_ptr<const gfx::SharedImage>& source = {});
+  XrResult finish();
   template<class F> F vk(const char* name) const;
   XrResult checked(VkResult result, const char* operation) const;
   XrGraphicsBindingVulkanKHR binding_{};
@@ -34,7 +36,9 @@ class ImageUpload {
   VkCommandPool pool_{};
   VkCommandBuffer command_{};
   VkFence fence_{};
+  std::shared_ptr<const gfx::SharedImage> pending_;
   VkBuffer staging_{};
+  VkDeviceSize staging_size_ = 0;
   VkDeviceMemory memory_{};
   void* mapped_ = nullptr;
   bool coherent_ = false;
