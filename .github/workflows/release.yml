@@ -149,6 +149,10 @@ jobs:
   windows:
     needs: [upstream-check, upstream-confirm, bump]
     if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
+    # The build reads earlier runs' artifacts (.github/actions/earlier-result).
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/windows.yml
     with:
       test: true
@@ -157,6 +161,10 @@ jobs:
   linux:
     needs: [upstream-check, upstream-confirm, bump]
     if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
+    # The build reads earlier runs' artifacts (.github/actions/earlier-result).
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/linux.yml
     with:
       test: true
