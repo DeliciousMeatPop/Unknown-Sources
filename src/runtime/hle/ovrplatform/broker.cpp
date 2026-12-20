@@ -3,6 +3,9 @@
 #include "common/log.h"
 #include "common/meta/accounts.h"
 #include "hle/ovrplatform/diagnostics.h"
+#ifdef __ANDROID__
+#include "common/platform/android/jni.h"
+#endif
 
 namespace venture::ovrplatform {
 namespace {
@@ -21,7 +24,7 @@ class Brokered final : public Provider {
   User user_;
   Error identity_;
   bool ready_ = false;
-  std::shared_ptr<PipeChannel> channel_;
+  BrokerCall channel_;
   std::shared_ptr<HttpTransport> http_;
   std::mutex mutex_;
   std::once_flag cache_once_;
@@ -30,7 +33,14 @@ class Brokered final : public Provider {
     std::call_once(cache_once_, [&] {
       if (!venture::meta::valid_account_key(key_) || !valid_id(app_.app_id))
         throw std::invalid_argument("Invalid Platform cache path");
+#ifdef __ANDROID__
+      // Only the launcher initializes VENTURE_DATA_DIR. The game process
+      // supplies its own private files directory through PlatformInit.
+      auto root = venture::android::app().data / "venture";
+      if (!root.is_absolute()) throw std::runtime_error("Missing game data directory");
+#else
       auto root = venture::paths::data_dir();
+#endif
       auto path = root / "accounts" / key_ / "platform" / app_.app_id;
       if (!venture::paths::within(root, path))
         throw std::invalid_argument("Invalid Platform cache path");
@@ -60,7 +70,8 @@ class Brokered final : public Provider {
       return reject(ErrorCode::identity_mismatch);
     identity_ = failure(code(packet, "identityError"));
     token_ = venture::str(packet, "appToken");
-    user_ = {venture::number(packet, "appUserId"), venture::str(packet, "alias"), {}};
+    user_ = {venture::number(packet, "appUserId"), venture::str(packet, "alias"),
+             venture::str(packet, "displayName")};
     if (!identity_ &&
         (token_.empty() || !user_.id || token_.size() > 128 * 1024 ||
          token_.find('\0') != token_.npos))
@@ -79,7 +90,7 @@ class Brokered final : public Provider {
     if (!ready_)
       return failure(ErrorCode::uninitialized);
     try {
-      auto reply = channel_->call(venture::Json{{"op", "validate"}});
+      auto reply = channel_(venture::Json{{"op", "validate"}});
       auto error = failure(code(reply, "error"));
       if (error) {
         token_.clear();
@@ -97,7 +108,7 @@ class Brokered final : public Provider {
 
 public:
   Brokered(AppIdentity app, std::string key,
-           std::shared_ptr<PipeChannel> channel,
+           BrokerCall channel,
            std::shared_ptr<HttpTransport> http)
       : app_(std::move(app)), key_(std::move(key)),
         channel_(std::move(channel)), http_(std::move(http)) {}
@@ -108,7 +119,7 @@ public:
   Error prepare() override {
     std::lock_guard lock(mutex_);
     try {
-      return accept(channel_->call(venture::Json{{"op", "credentials"}, {"appId", app_.app_id}}));
+      return accept(channel_(venture::Json{{"op", "credentials"}, {"appId", app_.app_id}}));
     } catch (...) {
       return failure(ErrorCode::unavailable);
     }
@@ -123,7 +134,7 @@ public:
         return {error};
     }
     try {
-      auto reply = channel_->call(venture::Json{{"op", "entitlement"}});
+      auto reply = channel_(venture::Json{{"op", "entitlement"}});
       if (stop.stop_requested()) return {failure(ErrorCode::cancelled)};
       return {failure(code(reply, "error"))};
     } catch (...) {
@@ -151,7 +162,7 @@ public:
     // The service token stays in the launcher; only presence and an interval
     // cross the same channel used for application credentials.
     try {
-      auto reply = channel_->call(venture::Json{{"op", "presence_heartbeat"}, {"presence", options}});
+      auto reply = channel_(venture::Json{{"op", "presence_heartbeat"}, {"presence", options}});
       if (stop.stop_requested()) return {failure(ErrorCode::cancelled)};
       if (auto error = failure(code(reply, "error"))) return {error};
       const auto interval = venture::number(reply, "interval");
@@ -184,7 +195,7 @@ public:
         user_ = {};
         // Refresh for subsequent calls; never replay this request, especially
         // ConsumePurchase. The launcher applies its existing refresh throttle.
-        if (auto error = accept(channel_->call(venture::Json{{"op", "refresh"}})))
+        if (auto error = accept(channel_(venture::Json{{"op", "refresh"}})))
           ready_ = false;
       }
       return response;
@@ -203,11 +214,19 @@ public:
       const bool consume = name == "ovr_IAP_ConsumePurchase";
       std::string account;
       if (purchases || cached || consume) {
+#ifdef __ANDROID__
+        // A separately installed game cannot read the launcher's index.
+        // Its private cache belongs to this app and the broker's verified
+        // app-scoped user. Keep the normal validation on reads and requests.
+        std::lock_guard lock(mutex_);
+        if (!identity_ && user_.id) account = std::to_string(user_.id);
+#else
         // Read only the account index, never the launcher's profile token.
         // This is the same real profile binding used by the direct provider's
         // cache; it is never exposed as a guest app-scoped user ID.
         auto index = venture::meta::AccountVault(venture::paths::data_dir()).index();
         if (auto selected = index.find(key_)) account = selected->account_id;
+#endif
       }
       if (cached) {
         std::lock_guard lock(mutex_);
@@ -228,6 +247,10 @@ public:
             std::get<std::uint64_t>(model.fields.at("ID")) !=
                 std::get<std::uint64_t>(args.values.at(0)))
           throw std::invalid_argument("Mismatched Platform user");
+        if (name == "ovr_User_Get") {
+          std::lock_guard lock(mutex_);
+          fill_own_names(model, user_);
+        }
       } catch (...) {
         auto error = failure(ErrorCode::invalid_response);
         error.http_status = response.status;
@@ -265,7 +288,7 @@ public:
       if (venture::number(graph_error, "code") == 190) {
         token_.clear();
         user_ = {};
-        auto error = accept(channel_->call(venture::Json{{"op", "refresh"}}));
+        auto error = accept(channel_(venture::Json{{"op", "refresh"}}));
         if (error) {
           ready_ = false;
           return {error};
@@ -350,7 +373,8 @@ venture::Json CredentialBroker::packet() const {
       {"identityError", static_cast<int>(identity_.error.code)},
       {"appToken", identity_.error ? "" : identity_.text},
       {"appUserId", identity_.user.id},
-      {"alias", identity_.user.alias}};
+      {"alias", identity_.user.alias},
+      {"displayName", identity_.user.display_name}};
 }
 venture::Json CredentialBroker::handle(const venture::Json &request) {
   std::lock_guard lock(mutex_);
@@ -408,7 +432,14 @@ std::shared_ptr<Provider>
 brokered_provider(AppIdentity app, std::string key,
                   std::shared_ptr<PipeChannel> channel,
                   std::shared_ptr<HttpTransport> http) {
-  return std::make_shared<Brokered>(std::move(app), std::move(key),
-                                    std::move(channel), std::move(http));
+  return brokered_provider(std::move(app), std::move(key),
+                           [channel = std::move(channel)](const venture::Json& request) {
+                             return channel->call(request);
+                           },
+                           std::move(http));
+}
+std::shared_ptr<Provider> brokered_provider(AppIdentity app, std::string key, BrokerCall call,
+                                            std::shared_ptr<HttpTransport> http) {
+  return std::make_shared<Brokered>(std::move(app), std::move(key), std::move(call), std::move(http));
 }
 } // namespace venture::ovrplatform

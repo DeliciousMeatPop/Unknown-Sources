@@ -197,6 +197,20 @@ bool texture_transform(const Matrix &m) {
     }
   return m.m[0][0] > 0 && m.m[1][1] > 0;
 }
+// A cylinder matrix that mirrors (negative determinant) shows its texture
+// upright on a Quest: Tales from the Galaxy's Edge's menus come with a
+// negative height scale, and drawn as given their text stood upside down.
+// The cylinder is symmetric about its local horizon, so dropping the mirror
+// along its axis keeps its place and size.
+Matrix unmirrored_cylinder(Matrix m) {
+  const auto &a = m.m;
+  const float det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) -
+                    a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+                    a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+  if (det < 0)
+    for (auto &v : m.m[1]) v = -v;
+  return m;
+}
 } // namespace
 // The host layers that show this layer exactly, or an error with dst.reason.
 static XrResult translate_native(const LayerHeader &header, const XrView *eyes, LayerImage image,
@@ -218,8 +232,11 @@ static XrResult translate_native(const LayerHeader &header, const XrView *eyes, 
             XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
   else if (header.src_blend != 1 || header.dst_blend != 0)
     return unsupported("blend factors without a host layer form");
-  const bool has_color = inverse_alpha || header.color_scale.x != 1 || header.color_scale.y != 1 ||
+  bool has_color = inverse_alpha || header.color_scale.x != 1 || header.color_scale.y != 1 ||
                          header.color_scale.z != 1 || header.color_scale.w != 1;
+#ifdef __ANDROID__
+  if (has_color && copy_projection_color(header)) has_color = false;
+#endif
   if (has_color &&
       !host_xr().enabled_extensions.contains("XR_KHR_composition_layer_color_scale_bias"))
     return unsupported("color scale without XR_KHR_composition_layer_color_scale_bias");
@@ -333,8 +350,11 @@ static XrResult translate_native(const LayerHeader &header, const XrView *eyes, 
     dst.projection.views = dst.views;
     append(dst.projection);
   } else if (header.type == 3) { // VRAPI_LAYER_TYPE_CYLINDER2
-    if (!host_xr().enabled_extensions.contains("XR_KHR_composition_layer_cylinder"))
-      return unsupported("host lacks XR_KHR_composition_layer_cylinder");
+    const bool native_cylinder = host_xr().enabled_extensions.contains("XR_KHR_composition_layer_cylinder");
+#ifndef __ANDROID__
+    // Desktop has a renderer for the exact geometry.
+    if (!native_cylinder) return unsupported("host lacks XR_KHR_composition_layer_cylinder");
+#endif
     auto &src = reinterpret_cast<const Cylinder &>(header);
     for (int eye = 0; eye < 2; ++eye) {
       auto &t = src.textures[eye];
@@ -342,22 +362,27 @@ static XrResult translate_native(const LayerHeader &header, const XrView *eyes, 
       XrVector3f scale{};
       if (!texture_transform(t.texture_matrix))
         return unsupported("cylinder texture matrix is not a positive scale and offset");
-      auto r = layer_pose(t.tan_angles, head(src.head), layer.pose, scale);
+      // VrApi's cylinder matrix inverts the model-view for this render eye.
+      // Undo the eye offset as well as the head pose or the menu acquires
+      // twice the stereo disparity of the game's pointer.
+      const auto frame = compose(head(src.head), eyes[eye].pose);
+      auto r = layer_pose(unmirrored_cylinder(t.tan_angles), frame, layer.pose, scale);
       if (XR_FAILED(r))
         return dst.reason = "cylinder matrix is not a rotation, translation and scale", r;
       if (!close(scale.x, scale.z))
         return unsupported("elliptical cylinder (x and z radii differ)");
-      // VrApi's canonical cylinder spans pi radians and +/-30 degrees high.
+      // The SDK's BuildCylinderLayer maps pi radians to one S unit and
+      // one local unit of height to one T unit, centred at (.5, .5).
       float sx = t.texture_matrix.m[0][0], sy = t.texture_matrix.m[1][1];
       float yaw = -pi * ((t.rect.x + t.rect.width / 2 - t.texture_matrix.m[0][2]) / sx - .5f);
       // T = 0 is memory row 0: the cylinder's bottom where rows are reversed,
       // its top where Vulkan keeps memory order.
-      float center = 2 * (t.rect.y + t.rect.height / 2 - t.texture_matrix.m[1][2]) / sy - 1;
-      float y = (api_bottom_up ? center : -center) * std::tan(pi / 6) * scale.y;
+      float center = (t.rect.y + t.rect.height / 2 - t.texture_matrix.m[1][2]) / sy - .5f;
+      float y = (api_bottom_up ? center : -center) * scale.y;
       layer.pose = compose(layer.pose, {{0, std::sin(yaw / 2), 0, std::cos(yaw / 2)}, {0, y, 0}});
       layer.radius = scale.x;
       layer.centralAngle = pi * t.rect.width / sx;
-      float height = 2 * std::tan(pi / 6) * scale.y * t.rect.height / sy;
+      float height = scale.y * t.rect.height / sy;
       if (layer.centralAngle <= 0 || layer.centralAngle > 2 * pi || height <= 0)
         return dst.reason = "cylinder arc outside (0, 2 pi] or no height", XR_ERROR_VALIDATION_FAILURE;
       layer.aspectRatio = layer.radius * layer.centralAngle / height;
@@ -365,7 +390,21 @@ static XrResult translate_native(const LayerHeader &header, const XrView *eyes, 
       r = image(t.chain, t.index, t.rect, eye, api_bottom_up, layer.subImage);
       if (XR_FAILED(r))
         return r;
-      append(layer);
+      if (native_cylinder) {
+        append(layer);
+      } else {
+        // Narrow menus can use the chord between the arc's endpoints.
+        // Preserve angular coverage, stereo poses, alpha and texture bounds
+        // without requesting extra swapchains or compositor layers.
+        if (layer.centralAngle > pi / 4) return unsupported("wide cylinder requires host cylinder support");
+        auto& panel = dst.quad[eye];
+        const float half = layer.centralAngle / 2;
+        panel.pose = compose(layer.pose, {{0, 0, 0, 1}, {0, 0, -layer.radius * std::cos(half)}});
+        panel.size = {2 * layer.radius * std::sin(half), height};
+        panel.eyeVisibility = layer.eyeVisibility;
+        panel.subImage = layer.subImage;
+        append(panel);
+      }
     }
   } else if (header.type == 4) { // VRAPI_LAYER_TYPE_CUBE2
     if (!host_xr().enabled_extensions.contains("XR_KHR_composition_layer_cube"))
@@ -538,15 +577,16 @@ static XrResult draw_layer(const LayerHeader &header, const XrView *eyes, LayerS
     }
   } else if (header.type == 3) {
     // The canonical cylinder: radius 1 about +Y, pi radians from S = 0 (left)
-    // to 1, tan(30 degrees) above and below the horizon.
+    // to 1, T = .5 at the horizon and one T unit per unit of height.
     const auto &src = reinterpret_cast<const Cylinder &>(header);
     const auto head = head_locked ? identity : pose(src.head.pose);
     for (int eye = 0; eye < 2 && XR_SUCCEEDED(r); ++eye) {
       const auto &t = src.textures[eye];
       if (!affine_texture(t.texture_matrix)) return XR_ERROR_VALIDATION_FAILURE;
-      r = prepare(eye, t.chain, t.index, t.rect, t.tan_angles, head, venture::xr::LayerShape::cylinder);
+      r = prepare(eye, t.chain, t.index, t.rect, unmirrored_cylinder(t.tan_angles), compose(head, eyes[eye].pose),
+                  venture::xr::LayerShape::cylinder);
       if (XR_SUCCEEDED(r))
-        texture(layer.eyes[eye].placement, t.texture_matrix, 1 / pi, 0.5f, up / (2 * std::tan(pi / 6)), 0.5f);
+        texture(layer.eyes[eye].placement, t.texture_matrix, 1 / pi, 0.5f, up, 0.5f);
     }
   } else if (header.type == 5) {
     // An equirect at infinity: longitude from S = 0 to 1, latitude bottom to top.

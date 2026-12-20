@@ -93,16 +93,19 @@ XrResult xrApplyHapticFeedback(XrSession handle, const XrHapticActionInfo *info,
     venture::xr::haptic_event(api, handle, *info, 0, 0, 0, "validate_guest_contract", contract, {{"stage", "guest_request"}});
     return contract;
   }
+  // Host haptic calls run on the haptics worker (xr/haptic_sequence.h), never under this lock:
+  // a runtime whose haptics are slow must not hold up the game's frame calls.
   const auto targets = controls::haptic_targets(*info);
   if (header->type == XR_TYPE_HAPTIC_VIBRATION) {
-    XrResult result = XR_SUCCESS;
-    for (const auto &target : targets) {
-      venture::xr::cancel_sequence(handle, &target);
-      const auto r = venture::xr::apply_haptic("xr_core", handle, target,
-                                               *reinterpret_cast<const XrHapticVibration *>(header), "guest_request");
-      if (result == XR_SUCCESS) result = r;
-    }
-    return result;
+    // The host's answer arrives too late to return: its validation is done here.
+    // Finite overdrive above 1 stays valid (apply_haptic saturates it).
+    const auto &v = *reinterpret_cast<const XrHapticVibration *>(header);
+    if (!std::isfinite(v.amplitude) || v.amplitude < 0 || !std::isfinite(v.frequency) || v.frequency < 0 ||
+        (v.duration < 0 && v.duration != XR_MIN_HAPTIC_DURATION))
+      return reject(api, handle, info, XR_ERROR_VALIDATION_FAILURE, "validate_guest_payload");
+    for (const auto &target : targets)
+      venture::xr::queue_vibration("xr_core", host_session(handle), target, *reinterpret_cast<const XrHapticVibration *>(header));
+    return XR_SUCCESS;
   }
   float amplitude = 0;
   XrDuration duration = 0;
@@ -159,33 +162,27 @@ XrResult xrApplyHapticFeedback(XrSession handle, const XrHapticActionInfo *info,
   XrResult result = XR_SUCCESS;
   for (const auto &target_info : targets) {
     const auto *target = &target_info;
-    const bool native = host_xr().enabled_extensions.contains(extension) && !(pcm && pcm_silent_on_host(handle, *target));
-    XrResult r;
+    const bool native = host_xr().enabled_extensions.contains(extension) && !(pcm && pcm_silent_on_host(host_session(handle), *target));
+    // A native clip or envelope is scaled by the player's vibration on the worker; an
+    // emulated one in its pulses (apply_haptic).
+    XrResult r = XR_SUCCESS;
     if (pcm) {
       auto &p = *reinterpret_cast<const XrHapticPcmVibrationFB *>(header);
-      if (native) {
-        venture::xr::cancel_sequence(handle, target);
-        // Mixed PCM clips can overshoot their nominal [-1,1] range. Bound the
-        // native copy as well; do not alter the application's samples. Native
-        // samplesConsumed still describes the accepted original input prefix.
-        if (amplitude > 1) {
-          auto count = std::min(p.bufferSize, uint32_t(XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB));
-          std::vector<float> normalized(count);
-          for (uint32_t i = 0; i < count; ++i) normalized[i] = std::clamp(p.buffer[i], -1.f, 1.f);
-          auto copy = p; copy.bufferSize = count; copy.buffer = normalized.data();
-          r = ::xrApplyHapticFeedback(handle, target, reinterpret_cast<const XrHapticBaseHeader *>(&copy));
-        } else r = ::xrApplyHapticFeedback(handle, target, header);
-      } else r = venture::xr::queue_haptic(handle, *target, {p.buffer, p.bufferSize}, p.sampleRate,
-                                           p.append != XR_FALSE, *p.samplesConsumed);
+      if (native)
+        *p.samplesConsumed = venture::xr::queue_native_pcm(host_session(handle), *target, {p.buffer, p.bufferSize}, p.sampleRate,
+                                                           p.append != XR_FALSE);
+      else r = venture::xr::queue_haptic(host_session(handle), *target, {p.buffer, p.bufferSize}, p.sampleRate,
+                                         p.append != XR_FALSE, *p.samplesConsumed);
       fields["samples_consumed"] = *p.samplesConsumed;
     } else {
       auto &p = *reinterpret_cast<const XrHapticAmplitudeEnvelopeVibrationFB *>(header);
-      venture::xr::cancel_sequence(handle, target);
-      if (host_xr().enabled_extensions.contains(extension)) r = ::xrApplyHapticFeedback(handle, target, header);
-      else r = venture::xr::queue_envelope(handle, *target, {p.amplitudes, p.amplitudeCount}, p.duration);
+      if (native) venture::xr::queue_native_envelope(host_session(handle), *target, {p.amplitudes, p.amplitudeCount}, p.duration);
+      else r = venture::xr::queue_envelope(host_session(handle), *target, {p.amplitudes, p.amplitudeCount}, p.duration);
     }
-    venture::xr::haptic_event(pcm ? "xr_pcm" : "xr_envelope", handle, *target, amplitude, duration, 0,
-        native ? "xrApplyHapticFeedback_native" : "enqueue_core_sequence", r, fields);
+    // The worker records what a native request does at the host.
+    if (!native)
+      venture::xr::haptic_event(pcm ? "xr_pcm" : "xr_envelope", handle, *target, amplitude, duration, 0,
+          "enqueue_core_sequence", r, fields);
     if (result == XR_SUCCESS) result = r;
   }
   return result;
@@ -199,13 +196,8 @@ XrResult xrStopHapticFeedback(XrSession handle, const XrHapticActionInfo *info) 
   if (XR_FAILED(translated)) return reject("xr_core", handle, info, translated, "validate_guest_action_chain");
   info = static_cast<const XrHapticActionInfo *>(action_chain.head());
   if (auto contract = check_emulated(handle, *info); contract != XR_SUCCESS) return contract;
-  XrResult result = XR_SUCCESS;
-  for (const auto &target : controls::haptic_targets(*info)) {
-    venture::xr::cancel_sequence(handle, &target);
-    const auto r = venture::xr::stop_haptic("xr_core", handle, target, "guest_request");
-    if (result == XR_SUCCESS) result = r;
-  }
-  return result;
+  for (const auto &target : controls::haptic_targets(*info)) venture::xr::queue_stop("xr_core", host_session(handle), target);
+  return XR_SUCCESS;
 }
 XrResult xrGetDeviceSampleRateFB(XrSession handle, const XrHapticActionInfo *info,
                                 XrDevicePcmSampleRateGetInfoFB *out) {
@@ -225,10 +217,10 @@ XrResult xrGetDeviceSampleRateFB(XrSession handle, const XrHapticActionInfo *inf
   if (host_xr().enabled_extensions.contains("XR_FB_haptic_pcm") && !targets.empty()) {
     // The rate of the first host output the action reaches.
     const auto &target = targets.front();
-    result = host_call<PFN_xrGetDeviceSampleRateFB, "xrGetDeviceSampleRateFB">(handle, &target, out);
+    result = host_call<PFN_xrGetDeviceSampleRateFB, "xrGetDeviceSampleRateFB">(host_session(handle), &target, out);
     const bool silent = XR_SUCCEEDED(result) && !(out->sampleRate > 0);
-    host_pcm_silent[{handle, target.action, target.subactionPath}] = silent;
-    if (silent && (venture::xr::haptic_bound(handle, target) || controls::haptic_suggested(*info)))
+    host_pcm_silent[{host_session(handle), target.action, target.subactionPath}] = silent;
+    if (silent && (venture::xr::haptic_bound(host_session(handle), target) || controls::haptic_suggested(*info)))
       out->sampleRate = venture::xr::haptic_emulation_rate;
   } else {
     auto a = state().actions.find(info->action);
@@ -240,7 +232,7 @@ XrResult xrGetDeviceSampleRateFB(XrSession handle, const XrHapticActionInfo *inf
     // The rate is a controller property on a headset, known before focus: the Haptics SDK reads it once at
     // startup (Batman) and keeps it. A suggested haptic binding is enough; pulses before the host binds are no-ops.
     bool bound = false;
-    for (const auto &target : targets) bound |= venture::xr::haptic_bound(handle, target);
+    for (const auto &target : targets) bound |= venture::xr::haptic_bound(host_session(handle), target);
     out->sampleRate = controls::haptic_suggested(*info) || bound ? venture::xr::haptic_emulation_rate : 0;
   }
   // Titles poll this every frame. Record a query when its answer changes; the

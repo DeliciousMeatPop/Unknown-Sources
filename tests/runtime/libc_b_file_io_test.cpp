@@ -1,5 +1,6 @@
 #include "libc_b/test.h"
 #include "common/file_ops.h"
+#include "core/document_roots.h"
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -15,6 +16,31 @@
 using namespace venture;
 using namespace venture::hle::libc;
 using namespace venture::test::libc_b;
+
+TEST_CASE("Native players can discover a shared folder under /storage and read a movie") {
+  Thread thread;
+  struct RestoreRoots {
+    std::shared_ptr<const document_roots::Roots> saved = document_roots::snapshot();
+    ~RestoreRoots() { std::atomic_store(&document_roots::current_roots(), saved); }
+  } restore;
+  const auto movies = process_config().data_dir.parent_path() / "Shared Movies";
+  std::filesystem::create_directories(movies);
+  std::ofstream(movies / "movie.mp4", std::ios::binary) << "sample";
+  REQUIRE(document_roots::mount("A123-B456", movies));
+  std::vector<Dirent> entries;
+  REQUIRE(proc_directory("/storage", &entries));
+  CHECK(std::ranges::any_of(entries, [](const Dirent& d) {
+    return d.type == 4 && std::string_view(d.name) == "A123-B456";
+  }));
+  const auto fd = fd_open("/storage/A123-B456/movie.mp4", 0, 0);
+  REQUIRE(fd >= 0);
+  char bytes[6]{};
+  CHECK(fd_read(fd, bytes, sizeof(bytes)) == 6);
+  CHECK(std::string_view(bytes, sizeof(bytes)) == "sample");
+  CHECK(call("close", {std::uint64_t(fd)}) == 0);
+  std::filesystem::remove(movies / "movie.mp4");
+  std::filesystem::remove(movies);
+}
 
 TEST_CASE("Android external storage parents support recursive directory creation") {
   Thread thread;
@@ -98,6 +124,31 @@ TEST_CASE("guest completed file writes are visible before close and completion m
   CHECK(call("unlink", {h2g(marker.c_str())}) == 0);
 }
 
+TEST_CASE("posix_fadvise accepts read-only cache hints and returns errors directly") {
+  Thread thread;
+  const auto path = process_config().guest_data_dir() + "/font-cache";
+  const auto fd = call("open", {h2g(path.c_str()), 0100, 0600});
+  REQUIRE(fd >= 0);
+  const auto reader = std::uint64_t(fd);
+  int pipes[2];
+  REQUIRE(call("pipe2", {h2g(pipes), 0}) == 0);
+  // SKYBOX's subtitle renderer advises a read-only font cache (issue 198).
+  *thread.thread.errno_location() = err::enoent;
+  for (const auto* name : {"posix_fadvise", "posix_fadvise64"}) {
+    for (unsigned advice = 0; advice <= 5; ++advice)
+      CHECK(call(name, {reader, 0, 0, advice}) == 0);
+    CHECK(call(name, {reader, 0, 1ULL << 33, 3}) == 0);
+    CHECK(call(name, {reader, 0, UINT64_MAX, 0}) == err::einval);
+    CHECK(call(name, {reader, 0, 0, 6}) == err::einval);
+    CHECK(call(name, {UINT64_MAX, 0, 0, 0}) == err::ebadf);
+    CHECK(call(name, {std::uint64_t(pipes[0]), 0, 0, 0}) == err::espipe);
+    CHECK(*thread.thread.errno_location() == err::enoent);
+  }
+  for (int pipe_fd : pipes) CHECK(call("close", {std::uint64_t(pipe_fd)}) == 0);
+  CHECK(call("close", {reader}) == 0);
+  CHECK(call("unlink", {h2g(path.c_str())}) == 0);
+}
+
 TEST_CASE("positioned file IO preserves guest and exported descriptor offsets") {
   Thread thread;
   const auto path = process_config().guest_data_dir() + "/positioned-io.bin";
@@ -146,6 +197,26 @@ TEST_CASE("positioned file IO preserves guest and exported descriptor offsets") 
   REQUIRE(fd_pread(fd, bytes, 6, 0) == 6);
   CHECK(std::string(bytes, 6) == "abcdXZ");
   CHECK(call("fsync", {std::uint64_t(fd)}) == 0);
+  {
+    // LevelDB fsyncs the database folder after each new manifest and Linux
+    // fsyncs read-only descriptors; neither may fail with EACCES (Skybox's
+    // rime user dictionaries never opened, issue 198).
+    const auto data = process_config().guest_data_dir();
+    const auto folder = std::uint64_t(call("open", {h2g(data.c_str()), 0, 0}));
+    REQUIRE(static_cast<std::int64_t>(folder) >= 0);
+    CHECK(call("fsync", {folder}) == 0);
+    CHECK(call("fdatasync", {folder}) == 0);
+    CHECK(call("close", {folder}) == 0);
+    const auto readonly = data + "/fsync-readonly.bin";
+    const auto created = std::uint64_t(call("open", {h2g(readonly.c_str()), 0100 | 01000 | 1, 0600}));
+    REQUIRE(static_cast<std::int64_t>(created) >= 0);
+    CHECK(call("close", {created}) == 0);
+    const auto reader = std::uint64_t(call("open", {h2g(readonly.c_str()), 0, 0}));
+    REQUIRE(static_cast<std::int64_t>(reader) >= 0);
+    CHECK(call("fsync", {reader}) == 0);
+    CHECK(call("close", {reader}) == 0);
+    CHECK(call("unlink", {h2g(readonly.c_str())}) == 0);
+  }
 #ifdef _WIN32
   CHECK(_close(native) == 0);
 #else
@@ -751,4 +822,37 @@ TEST_CASE("fts walks a directory tree preorder and postorder without changing di
   CHECK(call("unlink", {h2g((root + "/a.txt").c_str())}) == 0);
   CHECK(call("rmdir", {h2g(sub.c_str())}) == 0);
   CHECK(call("rmdir", {h2g(root.c_str())}) == 0);
+}
+
+TEST_CASE("system runs the shell's file commands mods use, as sh -c does") {
+  // beatsaber-hook's mkpath is system("mkdir -p <path>"); Beat Saber mods make
+  // their folders with it.
+  Thread thread;
+  const std::string base = "/storage/emulated/0/shell-test";
+  auto sh = [&](const std::string& line) { return call("system", {h2g(line.c_str())}); };
+  auto is_dir = [](const std::string& path) {
+    Stat s{};
+    return path_stat(path.c_str(), &s) == 0 && (s.mode & 0170000) == 0040000;
+  };
+  CHECK(call("system", {0}) == 1);  // a shell is available
+  CHECK(sh("mkdir -p -m +rw " + base + "/Mods/Some\\ Mod/Playlists") == 0);  // mkpath's exact command
+  CHECK(is_dir(base + "/Mods/Some Mod/Playlists"));
+  CHECK(sh("mkdir -m u=rwx,go-w " + base + "/Mods/m") == 0);
+  CHECK(sh("mkdir -m 0755 " + base + "/Mods/o && rmdir " + base + "/Mods/m " + base + "/Mods/o") == 0);
+  CHECK(sh("mkdir -m +q " + base + "/Mods/bad") == 1 << 8);
+  CHECK_FALSE(is_dir(base + "/Mods/bad"));
+  CHECK(sh("mkdir -p '" + base + "/Mods'") == 0);  // already there
+  CHECK(sh("mkdir " + base + "/Mods") == 1 << 8);  // without -p it exists
+  CHECK(sh("/system/bin/mkdir \"" + base + "/a\" && touch " + base + "/a/f >/dev/null 2>&1") == 0);
+  Stat file{};
+  CHECK(path_stat((base + "/a/f").c_str(), &file) == 0);
+  CHECK(sh("rm " + base + "/a") == 1 << 8);  // a directory needs -r
+  CHECK(sh("false || rm -f " + base + "/missing; rmdir " + base + "/Mods/Some\\ Mod/Playlists") == 0);
+  CHECK_FALSE(is_dir(base + "/Mods/Some Mod/Playlists"));
+  // Programs and syntax a headset's sh has that this does not: as for a missing program.
+  CHECK(sh("am start -n x/y") == 127 << 8);
+  CHECK(sh("ls " + base + " | grep a") == 127 << 8);
+  CHECK(sh("echo $HOME") == 127 << 8);
+  CHECK(sh("rm -rf " + base) == 0);
+  CHECK_FALSE(is_dir(base));
 }

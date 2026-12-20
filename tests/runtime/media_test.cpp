@@ -1,5 +1,9 @@
 #include <doctest/doctest.h>
 #include "media/media.h"
+#include "media/surface_pool.h"
+#include "media/codec_surface.h"
+#include "media/ffmpeg_api.h"
+#include "common/paths.h"
 #include "android/native_window.h"
 #include "gfx/shared_image.h"
 #include "audio/audio.h"
@@ -10,6 +14,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <thread>
@@ -271,6 +277,103 @@ TEST_CASE("WAVE sources extract as Android's 16-bit audio/raw tracks and pass th
   media::Decoder native_decoder(missing);
   CHECK(native_decoder.configure(raw)==0);
 }
+TEST_CASE("Opening long media bounds identity reads and avoids remote tail requests") {
+  if(std::getenv("VENTURE_AUDIO_CAPTURE_SOURCE_SHA256"))return; // Capture preserves the full source identity.
+  auto bytes=wave(1,16,2,48000,std::vector<std::uint8_t>(2*1024*1024));
+  auto open=[&](bool streamed) {
+    auto input=memory_input(bytes);
+    input.streamed=streamed;
+    std::uint64_t read=0;
+    bool tail=false;
+    input.read_at=[&,reader=input.read_at](void* dst,std::uint64_t count,std::int64_t offset) {
+      read+=count;
+      if(offset>0 && std::uint64_t(offset)+count>bytes.size()-65536)tail=true;
+      return reader(dst,count,offset);
+    };
+    media::Extractor extractor;
+    REQUIRE(extractor.open(std::move(input))==0);
+    CHECK(extractor.source_hash().size()==64);
+    CHECK(tail==!streamed);
+    CHECK(read<=(streamed?1:2)*65536u+4096u);
+    return extractor.source_hash();
+  };
+  const auto local=open(false),remote=open(true);
+  bytes.back()^=1;
+  CHECK(open(false)!=local);
+  CHECK(open(true)==remote);
+  bytes[128]^=1;
+  CHECK(open(true)!=remote);
+}
+TEST_CASE("Callback sources share bounded reads and seek without knowing the file size") {
+  std::vector<std::uint8_t> pcm(3*1024*1024);
+  for(std::size_t i=0;i<pcm.size();++i)pcm[i]=std::uint8_t(i*31+i/1024);
+  const auto bytes=wave(1,16,2,48000,pcm);
+  for(bool known:{false,true}) {
+    CAPTURE(known);
+    int reads=0;
+    auto input=media::callback_input(known?std::int64_t(bytes.size()):-1,
+      [&,read=memory_input(bytes).read_at](void* p,std::uint64_t size,std::int64_t pos) {
+        ++reads;
+        return read(p,size,pos);
+      },true);
+    auto other=input;
+    CHECK(reads==0);
+    media::Extractor extractor;
+    REQUIRE(extractor.open(input)==0);
+    if(!std::getenv("VENTURE_AUDIO_CAPTURE_SOURCE_SHA256"))CHECK(reads==1);
+    REQUIRE(extractor.select(0)==0);
+    std::size_t offset=0;
+    do {
+      const auto& data=extractor.sample().bytes;
+      REQUIRE(offset+data.size()<=pcm.size());
+      CHECK(!std::memcmp(data.data(),pcm.data()+offset,data.size()));
+      offset+=data.size();
+    }while(extractor.advance());
+    CHECK(offset==pcm.size());
+    if(!std::getenv("VENTURE_AUDIO_CAPTURE_SOURCE_SHA256"))CHECK(reads<=8);
+    const auto before=reads;
+    REQUIRE(extractor.seek(1000000,0)==0);
+    CHECK(extractor.sample().time_us==1000000);
+    std::array<std::uint8_t,65536> split{};
+    REQUIRE(other.read_at(split.data(),split.size(),65533)==std::int64_t(split.size()));
+    CHECK(!std::memcmp(split.data(),bytes.data()+65533,split.size()));
+    CHECK(reads==before);
+  }
+}
+TEST_CASE("A surround WAV preserves its extractor layout and plays in stereo") {
+  constexpr int channels=6;
+  std::vector<std::uint8_t> data(channels*2*4800);
+  // One impulse per channel in standard 5.1 order.
+  for(int c=0;c<channels;++c)data[(c*channels+c)*2+1]=64;
+  auto input=memory_input(wave(1,16,channels,48000,data,true));
+  media::Extractor extractor;
+  REQUIRE(extractor.open(input)==0);
+  REQUIRE(extractor.select(0)==0);
+  const auto& track=extractor.tracks()[0];
+  REQUIRE(track.channels==channels);
+  media::Decoder decoder;
+  REQUIRE(decoder.configure(track)==0);
+  REQUIRE(decoder.send(&extractor.sample())==0);
+  media::Pcm out;
+  REQUIRE(decoder.receive(&out)==1);
+  REQUIRE(out.channels==2);
+  REQUIRE(out.samples.size()>=12);
+  CHECK(out.samples[0]>0);CHECK(out.samples[1]==0);
+  CHECK(out.samples[2]==0);CHECK(out.samples[3]==out.samples[0]);
+  CHECK(out.samples[4]>0);CHECK(out.samples[5]==out.samples[4]);
+  CHECK(out.samples[6]==0);CHECK(out.samples[7]==0);
+  CHECK(out.samples[8]==out.samples[4]);CHECK(out.samples[9]==0);
+  CHECK(out.samples[10]==0);CHECK(out.samples[11]==out.samples[4]);
+  REQUIRE(manual_audio_device());
+  media::Player player;
+  REQUIRE(player.source(input)==0);
+  REQUIRE(player.prepare()==0);
+  REQUIRE(player.start()==0);
+  for(int i=0;i<120 && !player.completed();++i)pump();
+  CHECK(player.completed());
+  player.release();
+}
+
 TEST_CASE("NDK extractor and the audio/raw MediaCodec decode a WAVE file descriptor") {
   // Audio360 opens .wav sounds this way: AMediaExtractor_setDataSourceFd, then
   // a decoder created from the track's mime.
@@ -331,6 +434,84 @@ std::vector<std::uint8_t> fixture_bytes(const char* path) {
   std::ifstream input(path,std::ios::binary);
   return {std::istreambuf_iterator<char>(input),{}};
 }
+TEST_CASE("Embedded cover art is not a playable video track") {
+  auto path=std::string(VENTURE_FIXTURE_DIR)+"/tone-cover.mp3";
+  media::Extractor extractor;
+  REQUIRE(extractor.open(memory_input(fixture_bytes(path.c_str())))==0);
+  REQUIRE(extractor.tracks().size()==1);
+  CHECK(extractor.tracks()[0].mime=="audio/mpeg");
+  REQUIRE(extractor.select(0)==0);
+  CHECK(extractor.sample().track==0);
+}
+TEST_CASE("Broadcast timestamps use one movie clock before and after seek") {
+  auto path=std::string(VENTURE_FIXTURE_DIR)+"/pattern-clock.ts";
+  for(int index=0;index<2;++index) {
+    CAPTURE(index);
+    media::Extractor extractor;
+    REQUIRE(extractor.open(memory_input(fixture_bytes(path.c_str())))==0);
+    REQUIRE(extractor.tracks().size()==2);
+    REQUIRE(extractor.select(index)==0);
+    REQUIRE(extractor.sample().track==index);
+    const auto first=extractor.sample().time_us;
+    // Preserve one 48 kHz AAC packet of priming before the first video PTS.
+    CHECK(std::abs(first-(index?0:21333))<=1);
+    int count=0;
+    do {++count;} while(extractor.advance());
+    CHECK(count==(index?13:12));
+    CHECK(extractor.error()==0);
+    REQUIRE(extractor.seek(0,0)==0);
+    CHECK(extractor.sample().time_us==first);
+  }
+}
+TEST_CASE("Selecting both tracks before reading keeps the first packet of each") {
+  const auto path=std::string(VENTURE_FIXTURE_DIR)+"/pattern-clock.ts";
+  for(int first:{0,1}) {
+    media::Extractor extractor;
+    REQUIRE(extractor.open(memory_input(fixture_bytes(path.c_str())))==0);
+    REQUIRE(extractor.select(first)==0);
+    REQUIRE(extractor.select(1-first)==0);
+    std::array<int,2> counts{};
+    while(extractor.sample().track>=0) {
+      auto index=extractor.sample().track;
+      REQUIRE(index<2);
+      ++counts[index];
+      if(!extractor.advance())break;
+    }
+    CHECK(extractor.error()==0);
+    CHECK(counts[0]==12);
+    CHECK(counts[1]==13);
+  }
+}
+
+TEST_CASE("An incomplete container can be closed and reopened for playback") {
+  for(auto file:{"pattern-av.mp4","pattern-vp9.webm","pattern-av1.mp4","pattern-clock.ts","tone-flac.mkv"}) {
+    const auto bytes=fixture_bytes((std::string(VENTURE_FIXTURE_DIR)+"/"+file).c_str());
+    CAPTURE(file);
+    REQUIRE(bytes.size()>32);
+    media::Extractor extractor;
+    for(auto size:{std::size_t(32),bytes.size()/2,bytes.size()-1}) {
+      CAPTURE(size);
+      int status=extractor.open(memory_input({bytes.begin(),bytes.begin()+size}));
+      if(status) {
+        CHECK(status==media::unsupported);
+        CHECK(extractor.tracks().empty());
+        continue;
+      }
+      REQUIRE_FALSE(extractor.tracks().empty());
+      REQUIRE(extractor.select(0)==0);
+      int count=0;
+      while(extractor.sample().track>=0) {
+        REQUIRE(++count<=128);
+        if(!extractor.advance())break;
+      }
+      CHECK((extractor.error()==0 || extractor.error()==media::unsupported));
+    }
+    REQUIRE(extractor.open(memory_input(bytes))==0);
+    REQUIRE(extractor.select(0)==0);
+    CHECK(extractor.sample().track==0);
+    CHECK(extractor.error()==0);
+  }
+}
 TEST_CASE("MP3 sources extract as audio/mpeg and decode the authored tone") {
   media::Extractor extractor;
   REQUIRE(extractor.open(memory_input(fixture_bytes(VENTURE_MP3_FIXTURE)))==0);
@@ -354,6 +535,105 @@ TEST_CASE("MP3 sources extract as audio/mpeg and decode the authored tone") {
   for(media::Pcm pcm;decoder.receive(&pcm)==1;)samples+=pcm.samples.size();
   CHECK(samples>=10000);CHECK(samples<=13000);CHECK(peak>0.09f);CHECK(peak<0.2f);  // lavfi sine peaks at 1/8
   REQUIRE(extractor.seek(100000,0)==0);CHECK(extractor.sample().time_us<=100000);
+}
+namespace {
+// Decodes a fixture's only track; returns the stereo-or-mono output sample count and peak.
+std::pair<std::size_t,float> decode_tone(const char* name,const char* mime,int rate,int channels) {
+  media::Extractor extractor;
+  REQUIRE(extractor.open(memory_input(fixture_bytes((std::string(VENTURE_FIXTURE_DIR)+"/"+name).c_str())))==0);
+  REQUIRE(extractor.tracks().size()==1);
+  auto track=extractor.tracks()[0];
+  CHECK(track.mime==mime);CHECK(track.rate==rate);CHECK(track.channels==channels);
+  media::Decoder decoder;REQUIRE(decoder.configure(track)==0);
+  REQUIRE(extractor.select(0)==0);
+  std::size_t samples=0;float peak=0;
+  auto take=[&](media::Pcm& pcm) {
+    CHECK(pcm.rate==rate);CHECK(pcm.channels==std::min(channels,2));samples+=pcm.samples.size()/pcm.channels;
+    for(auto value:pcm.samples)peak=std::max(peak,std::abs(value));
+  };
+  do {
+    REQUIRE(decoder.send(&extractor.sample())==0);
+    for(media::Pcm pcm;decoder.receive(&pcm)==1;)take(pcm);
+  } while(extractor.advance());
+  REQUIRE(decoder.send(nullptr)>=0);
+  for(media::Pcm pcm;decoder.receive(&pcm)==1;)take(pcm);
+  return {samples,peak};
+}
+}
+TEST_CASE("A two-frame DTS source is recognized without a filename") {
+  auto [frames,peak]=decode_tone("tone-short.dts","audio/vnd.dts",48000,2);
+  CHECK(frames==1024);
+  CHECK(peak>0.05f);
+  CHECK(peak<0.2f);
+}
+TEST_CASE("Opus, AC-3, surround E-AC-3 and FLAC extract with Android's types and decode the authored tone") {
+  // 0.25 s of a 1 kHz sine at 1/8 full scale, 48 kHz (fixtures/media/README.md).
+  for(auto [name,mime,channels]:{std::tuple{"tone-opus.webm","audio/opus",2},std::tuple{"tone-ac3.mp4","audio/ac3",2},
+                                 std::tuple{"tone-eac3-51.mkv","audio/eac3",6},std::tuple{"tone-flac.mkv","audio/flac",2}}) {
+    CAPTURE(name);
+    auto [frames,peak]=decode_tone(name,mime,48000,channels);
+    CHECK(frames>=11000);CHECK(frames<=16000);
+    // The 5.1 tone has the sine on every channel; the stereo fold-down keeps it
+    // near 1/8 (AC-3 coding loses up to about 3 dB of this tone).
+    CHECK(peak>0.07f);CHECK(peak<0.2f);
+  }
+}
+TEST_CASE("Interlaced H.264 decodes both fields to RGBA and NV12") {
+  const auto path=std::string(VENTURE_FIXTURE_DIR)+"/pattern-fields.mp4";
+  for(bool nv12:{false,true}) {
+    CAPTURE(nv12);
+    media::Extractor extractor;
+    REQUIRE(extractor.open(memory_input(fixture_bytes(path.c_str())))==0);
+    REQUIRE(extractor.tracks().size()==1);
+    REQUIRE(extractor.select(0)==0);
+    media::Decoder decoder;
+    REQUIRE(decoder.configure(extractor.tracks()[0])==0);
+    int count=0;
+    bool draining=false;
+    std::int64_t previous=-1;
+    for(;;) {
+      media::VideoFrame frame;
+      auto result=decoder.receive(&frame,INT64_MIN,0,0,nv12);
+      if(result==-1)break;
+      REQUIRE(result>=0);
+      if(result==1) {
+        REQUIRE(++count<=6);
+        CHECK(frame.width==160);
+        CHECK(frame.height==96);
+        CHECK(frame.time_us>previous);
+        previous=frame.time_us;
+        CHECK(frame.rgba.size()==(nv12?160*96*3/2:160*96*4));
+      } else if(extractor.sample().track>=0) {
+        REQUIRE(decoder.send(&extractor.sample())==0);
+        extractor.advance();
+      } else {
+        REQUIRE_FALSE(draining);
+        REQUIRE(decoder.send(nullptr)==0);
+        draining=true;
+      }
+    }
+    CHECK(draining);
+    CHECK(count==6);
+  }
+}
+TEST_CASE("AV1 extracts as video/av01 and decodes with or without a video engine") {
+  media::Extractor extractor;REQUIRE(extractor.open(memory_input(fixture_bytes((std::string(VENTURE_FIXTURE_DIR)+"/pattern-av1.mp4").c_str())))==0);
+  REQUIRE(extractor.tracks().size()==1);auto track=extractor.tracks()[0];
+  CHECK(track.mime=="video/av01");CHECK(track.width==256);CHECK(track.height==144);
+  REQUIRE(extractor.select(0)==0);media::Decoder decoder;
+  REQUIRE(decoder.configure(track)==0);
+  int frames=0;bool draining=false,eos=false;
+  for(int budget=0;budget<200;++budget) {
+    media::VideoFrame frame;auto result=decoder.receive(&frame);
+    if(result==-1){eos=true;break;}REQUIRE(result>=0);
+    if(result==1){CHECK(frame.rgba.size()==256*144*4);++frames;}
+    else if(extractor.sample().track>=0) {
+      const auto sent=decoder.send(&extractor.sample());
+      REQUIRE(sent==0);extractor.advance();
+    }
+    else {REQUIRE_FALSE(draining);REQUIRE(decoder.send(nullptr)==0);draining=true;}
+  }
+  CHECK(frames==12);CHECK(eos);
 }
 TEST_CASE("NDK extractor and an audio/mpeg MediaCodec decode an MP3 file descriptor") {
   auto file=std::make_shared<MemoryFile>(fixture_bytes(VENTURE_MP3_FIXTURE));
@@ -645,14 +925,221 @@ media::Input video_input(const char* path=VENTURE_VIDEO_FIXTURE) {
   }};
 }
 }
+TEST_CASE("Container-only color tags reach the decoder and the NDK output format") {
+  const auto path=std::string(VENTURE_FIXTURE_DIR)+"/pattern-color.mkv";
+  media::Extractor extractor;REQUIRE(extractor.open(video_input(path.c_str()))==0);
+  REQUIRE(extractor.select(0)==0);
+  const auto& track=extractor.tracks().at(0);
+  REQUIRE(track.color_standard==1);
+  REQUIRE(track.color_transfer==3);
+  REQUIRE(track.color_range==1);
+  SUBCASE("decoder") {
+    bool nv12=false;
+    SUBCASE("RGBA") {}
+    SUBCASE("NV12") {nv12=true;}
+    media::Decoder decoder;REQUIRE(decoder.configure(track)==0);
+    media::VideoFrame frame;
+    int status=0;
+    while(extractor.sample().track>=0 && !status) {
+      REQUIRE(decoder.send(&extractor.sample())==0);
+      extractor.advance();
+      status=decoder.receive(&frame,INT64_MIN,0,0,nv12);
+    }
+    if(!status) {
+      REQUIRE(decoder.send(nullptr)==0);
+      status=decoder.receive(&frame,INT64_MIN,0,0,nv12);
+    }
+    REQUIRE(status==1);
+    REQUIRE(frame.width==128);
+    REQUIRE(frame.height==72);
+    // The cyan patch in the first picture has Y=170, Cb=166, Cr=16.
+    const int offset=16*128+120;
+    if(nv12) {
+      CHECK(std::abs(int(frame.rgba.at(offset))-162)<=2);
+      CHECK(std::abs(int(frame.rgba.at(128*72+8*128+120))-161)<=2);
+      CHECK(std::abs(int(frame.rgba.at(128*72+8*128+121))-30)<=2);
+    } else {
+      CHECK(frame.rgba.at(offset*4)<=3);
+      CHECK(std::abs(int(frame.rgba.at(offset*4+1))-215)<=4);
+      CHECK(std::abs(int(frame.rgba.at(offset*4+2))-241)<=4);
+    }
+  }
+  SUBCASE("NDK") {
+    std::ifstream input(path,std::ios::binary);
+    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),{});
+    auto file=std::make_shared<MemoryFile>(std::move(bytes));
+    auto fd=hle::libc::FdTable::get().insert(file);
+    const auto ex=static_cast<GuestAddr>(call("AMediaExtractor_new"));
+    REQUIRE(call("AMediaExtractor_setDataSourceFd",{ex,std::uint64_t(fd),0,file->bytes.size()})==0);
+    const auto format=static_cast<GuestAddr>(call("AMediaExtractor_getTrackFormat",{ex,0}));
+    const auto codec=static_cast<GuestAddr>(call("AMediaCodec_createDecoderByType",{h2g("video/avc")}));
+    REQUIRE(call("AMediaCodec_configure",{codec,format,0,0,0})==0);
+    const auto output=static_cast<GuestAddr>(call("AMediaCodec_getOutputFormat",{codec}));
+    auto color=[](GuestAddr fmt,const char* key) {
+      std::int32_t value=-1;
+      call("AMediaFormat_getInt32",{fmt,h2g(key),h2g(&value)});
+      return value;
+    };
+    CHECK(color(format,"color-range")==1);
+    CHECK(color(output,"color-range")==2);
+    CHECK(color(output,"color-standard")==1);
+    CHECK(color(output,"color-transfer")==3);
+    REQUIRE(call("AMediaFormat_delete",{output})==0);
+    REQUIRE(call("AMediaCodec_delete",{codec})==0);
+    REQUIRE(call("AMediaFormat_delete",{format})==0);
+    REQUIRE(call("AMediaExtractor_delete",{ex})==0);
+    hle::libc::FdTable::get().close(fd);
+  }
+}
+TEST_CASE("Raw and AVI AVC apply packet times after B-frame reordering across flush") {
+  const char* file="/pattern.h264";
+  SUBCASE("raw bitstream cadence") {}
+  SUBCASE("AVI decode timestamps") {file="/pattern-avi.avi";}
+  const auto path=std::string(VENTURE_FIXTURE_DIR)+file;
+  media::Extractor extractor;REQUIRE(extractor.open(video_input(path.c_str()))==0);
+  REQUIRE(extractor.tracks().size()==1);
+  auto track=extractor.tracks().front();
+  REQUIRE(track.packet_clock);
+  REQUIRE(extractor.select(0)==0);
+  media::Decoder decoder;
+  REQUIRE(decoder.configure(track)==0);
+  // Flush with a queued tick that must never reach the next output.
+  auto pending=extractor.sample();pending.time_us=10000000;
+  REQUIRE(decoder.send(&pending)==0);
+  decoder.flush();
+  int packets=0,frames=0;
+  bool draining=false;
+  while(true) {
+    media::VideoFrame frame;
+    auto status=decoder.receive(&frame);
+    if(status==-1)break;
+    REQUIRE(status>=0);
+    if(status==1) {
+      CHECK(frame.time_us==(frames*1000000LL+6)/12);
+      ++frames;
+    } else if(extractor.sample().track>=0) {
+      CHECK(extractor.sample().time_us==(packets*1000000LL+6)/12);
+      ++packets;
+      REQUIRE(decoder.send(&extractor.sample())==0);
+      extractor.advance();
+    } else {
+      REQUIRE_FALSE(draining);
+      REQUIRE(decoder.send(nullptr)==0);
+      draining=true;
+    }
+  }
+  CHECK(packets==12);CHECK(frames==12);
+}
+TEST_CASE("Format changes follow queued pictures and preserve held Surface buffers") {
+  std::string path=std::string(VENTURE_FIXTURE_DIR)+"/pattern-switch.";
+  SUBCASE("AVC with B pictures") { path+="h264"; }
+  SUBCASE("AV1 with a larger sequence followed by a change to 10 bit") { path+="ivf"; }
+  media::Extractor extractor;
+  REQUIRE(extractor.open(video_input(path.c_str()))==0);
+  REQUIRE(extractor.select(0)==0);
+  auto track=extractor.tracks().front();
+  std::vector<media::Sample> packets;
+  while(extractor.sample().track>=0){packets.push_back(extractor.sample());extractor.advance();}
+  REQUIRE(packets.size()==18);
+  const auto dims=[](int i) {return i>=6 && i<12?std::pair{192,108}:std::pair{128,72};};
+  for(bool surface:{false,true}) {
+    CAPTURE(surface);
+    media::Codec codec;
+    media::Codec::Sink sink;
+    if(surface)sink=[](media::VideoFrame&){return 0;};
+    REQUIRE(codec.configure(track,std::move(sink))==0);
+    REQUIRE(codec.start()==0);
+    for(int pass=0;pass<2;++pass) {
+      if(pass)REQUIRE(codec.flush(true)==0);
+      int sent=0,received=0,formats=0;
+      std::int64_t held=-1;
+      bool eos=false;
+      const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+      while(!eos && std::chrono::steady_clock::now()<end) {
+        // Keep the decoder ahead, including the first pictures of the next GOP.
+        while(sent<=18 && codec.input(0)==0) {
+          if(sent==18)REQUIRE(codec.queue(0,0,0,0,4)==0);
+          else {
+            const auto& sample=packets[sent];
+            auto input=codec.input_buffer(0);
+            REQUIRE(input.size()>=sample.bytes.size());
+            std::copy(sample.bytes.begin(),sample.bytes.end(),input.begin());
+            REQUIRE(codec.queue(0,0,sample.bytes.size(),sample.time_us,0)==0);
+          }
+          ++sent;
+        }
+        media::Codec::Info info;
+        auto index=codec.output(&info,5000);
+        if(index==-1)continue;
+        const auto [w,h]=dims(received);
+        if(index==-2) {
+          CHECK(received==6*formats);
+          ++formats;
+          CHECK(codec.format().width==w);CHECK(codec.format().height==h);
+          continue;
+        }
+        REQUIRE(index>=0);
+        eos=(info.flags&4)!=0;
+        if(!eos) {
+          CHECK(formats==received/6+1);
+          CHECK(codec.format(index).width==w);CHECK(codec.format(index).height==h);
+          REQUIRE(received<int(packets.size()));
+          CHECK(info.time==packets[received].time_us);
+          if(!surface) {
+            REQUIRE(info.size==w*h*3/2);
+            CHECK(codec.output_buffer(index).size()==std::size_t(info.size));
+          }
+          if(held>=0) {
+            const auto [old_w,old_h]=dims(received-1);
+            CHECK(codec.format(held).width==old_w);CHECK(codec.format(held).height==old_h);
+            REQUIRE(codec.release(held,false)==0);held=-1;
+          }
+          ++received;
+          if(surface && (received==6 || received==12)){held=index;continue;}
+        }
+        REQUIRE(codec.release(index,false)==0);
+      }
+      REQUIRE(eos);CHECK(received==18);CHECK(formats==3);
+    }
+  }
+}
 TEST_CASE("video decoder preserves B-frame presentation times and converts padded YUV rows") {
   bool scale=false;
-  SUBCASE("source dimensions"){scale=false;}
-  SUBCASE("fixed Surface dimensions and resize"){scale=true;}
+  auto library=media::Library::get();
   media::Extractor extractor;REQUIRE(extractor.open(video_input())==0);
   REQUIRE(extractor.tracks().size()==1);auto track=extractor.tracks()[0];
   CHECK(track.mime=="video/avc");REQUIRE(extractor.select(0)==0);
-  media::Decoder decoder;REQUIRE(decoder.configure(track)==0);
+  SUBCASE("source dimensions"){scale=false;}
+  SUBCASE("fixed Surface dimensions and resize"){scale=true;}
+  SUBCASE("large AVC configuration drains even when there are fewer frames than workers") {
+    // Exercise the 8K thread budget without a large fixture. The SPS in the
+    // sample supplies the actual (small) decoded extent.
+    track.width=8192;track.height=4096;
+  }
+  SUBCASE("hardware rejects the first AVC packet before producing a picture") {
+    // Override only this decoder's dispatch table. Use a refcounted marker
+    // for the failed device and never submit it to FFmpeg for decoding.
+    library=std::make_shared<media::Library>(paths::executable().parent_path());
+    REQUIRE(library->available());
+    library->impl->avcodec_open2=[](AVCodecContext* ctx,const AVCodec* codec,AVDictionary** options) {
+      auto& api=*media::Library::get()->impl;
+      auto status=api.avcodec_open2(ctx,codec,options);
+      if(status<0)return status;
+      auto packet=api.av_packet_alloc();
+      REQUIRE(packet);
+      REQUIRE(api.av_new_packet(packet,1)==0);
+      ctx->hw_device_ctx=api.av_buffer_ref(packet->buf);
+      api.av_packet_free(&packet);
+      REQUIRE(ctx->hw_device_ctx);
+      return status;
+    };
+    library->impl->avcodec_send_packet=[](AVCodecContext* ctx,const AVPacket* packet) {
+      if(ctx->hw_device_ctx)return AVERROR_INVALIDDATA;
+      return media::Library::get()->impl->avcodec_send_packet(ctx,packet);
+    };
+  }
+  media::Decoder decoder(library);REQUIRE(decoder.configure(track)==0);
+  if(library!=media::Library::get())library->impl->avcodec_open2=media::Library::get()->impl->avcodec_open2;
   int count=0;std::int64_t previous=-1;bool drain=false;
   std::uint64_t first=0,last=0;
   for(int budget=0;budget<100;++budget) {
@@ -671,6 +1158,108 @@ TEST_CASE("video decoder preserves B-frame presentation times and converts padde
   CHECK(count==12);CHECK(previous==916667);CHECK(first!=last);
   decoder.flush();REQUIRE(extractor.seek(0,0)==0);REQUIRE(decoder.send(&extractor.sample())==0);
 }
+TEST_CASE("GPU surfaces are held through the last consumer and recycled under load") {
+  struct Slot { gfx::SharedImage shared; };
+  media::SurfacePool<Slot> pool;
+  int allocations=0;
+  auto create=[&] {
+    auto slot=std::make_shared<Slot>();
+    slot->shared.id=++allocations;
+    return slot;
+  };
+  std::array<std::shared_ptr<Slot>,4> pictures;
+  for(auto& picture:pictures) {
+    picture=pool.acquire(create);
+    REQUIRE(picture);
+  }
+  auto copy=pictures[1];
+  pictures[1].reset();
+  auto waiting=std::async(std::launch::async,[&] {return pool.acquire(create);});
+  CHECK(waiting.wait_for(std::chrono::milliseconds(2))==std::future_status::timeout);
+  copy.reset();
+  auto next=waiting.get();
+  REQUIRE(next);
+  CHECK(next->shared.id==2);
+  CHECK(allocations==4);
+  auto allocation=next->shared.allocation;
+  pool={}; // Consumer retains just its own allocation after a resize.
+  CHECK_FALSE(allocation.expired());
+  next.reset();
+  CHECK(allocation.expired());
+}
+
+TEST_CASE("Creating a GPU surface cannot block the retirement of another slot") {
+  struct Slot { gfx::SharedImage shared; };
+  media::SurfacePool<Slot> pool;
+  auto first=pool.acquire([] {return std::make_shared<Slot>();});
+  REQUIRE(first);
+  // The driver can wait for memory to be freed during allocation.
+  std::promise<void> creating,retired;
+  auto signal=retired.get_future();
+  auto making=std::async(std::launch::async,[&] {
+    return pool.acquire([&]() -> std::shared_ptr<Slot> {
+      creating.set_value();
+      if(signal.wait_for(std::chrono::seconds(3))!=std::future_status::ready)return {};
+      return std::make_shared<Slot>();
+    });
+  });
+  creating.get_future().wait();
+  first.reset();
+  retired.set_value();
+  REQUIRE(making.get());
+  // A failed allocation must not leak a reservation.
+  media::SurfacePool<Slot> empty;
+  for(int i=0;i<5;++i) {
+    bool timeout=false;
+    CHECK_FALSE(empty.acquire([] {return std::shared_ptr<Slot>{};},&timeout));
+    CHECK_FALSE(timeout);
+  }
+  CHECK(empty.acquire([] {return std::make_shared<Slot>();}));
+}
+
+TEST_CASE("Ordered SurfaceTexture release waits for a latch or playback cancellation") {
+  using namespace std::chrono;
+  auto window=std::shared_ptr<android::NativeWindow>(android::create_native_window(4,2),android::release);
+  REQUIRE(window);
+  std::promise<void> posted;
+  {
+    std::lock_guard lock(window->lock);
+    window->image_consumer=true;
+    window->texture_listening=true;
+    window->frame_available=[&]{posted.set_value();};
+  }
+  auto sink=media::codec_surface(window).first;
+  media::VideoFrame frame;
+  frame.width=4;frame.height=2;frame.rgba.resize(32);
+  std::stop_source playback;
+  frame.cancelled=playback.get_token();
+  frame.render_timestamp_ns=0;
+  frame.ordered=true;
+  auto presenting=std::async(std::launch::async,[&]{return sink(frame);});
+  REQUIRE(posted.get_future().wait_for(test::hang_timeout)==std::future_status::ready);
+  REQUIRE(presenting.wait_for(milliseconds(1))==std::future_status::timeout);
+  SUBCASE("consumer acquired this frame") {
+    std::lock_guard lock(window->lock);
+    REQUIRE(window->frame);
+    CHECK(window->frame->timestamp_ns==0);
+    window->texture_serial=window->frame->serial;
+    window->texture_latched.notify_all();
+  }
+  SUBCASE("flush stops a paused consumer") {playback.request_stop();}
+  SUBCASE("a listener was removed") {
+    std::lock_guard lock(window->lock);
+    window->texture_listening=false;
+    window->texture_latched.notify_all();
+  }
+  REQUIRE(presenting.get()==0);
+  // A delayed release from the previous playback cannot overwrite it.
+  playback.request_stop();
+  frame.render_timestamp_ns=123456;
+  REQUIRE(sink(frame)==0);
+  CHECK(window->frame->timestamp_ns==0);
+  window->frame_available={};
+}
+
 TEST_CASE("bounded video codec owns buffers across flush EOS surface change and release") {
   media::Extractor extractor;REQUIRE(extractor.open(video_input())==0);REQUIRE(extractor.select(0)==0);
   media::Codec codec;media::Codec::Info info;
@@ -686,19 +1275,31 @@ TEST_CASE("bounded video codec owns buffers across flush EOS surface change and 
   REQUIRE(codec.input(0)==0);CHECK(codec.input(0)==-1);
   CHECK_FALSE(codec.input_buffer(0).empty());REQUIRE(codec.flush()==0);
   CHECK(codec.input_buffer(0).empty());CHECK(codec.queue(0,0,1,0,0)==media::bad_state);
-  std::int64_t owned=-1;
+  std::vector<std::int64_t> owned;
   auto first_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
   // Reordering and frame threading may need more than four compressed
   // packets before the first picture. Keep driving both sides of the API.
-  while(owned<0 && std::chrono::steady_clock::now()<first_deadline) {
+  // Renderers can ask for several pictures without releasing the previous
+  // one. A single outstanding slot deadlocks the demux and render threads.
+  while(owned.size()<4 && std::chrono::steady_clock::now()<first_deadline) {
     if(extractor.sample().track>=0 && codec.input(1000)==0) {
       auto buffer=codec.input_buffer(0);auto packet=extractor.sample();
       std::copy(packet.bytes.begin(),packet.bytes.end(),buffer.begin());
       REQUIRE(codec.queue(0,0,packet.bytes.size(),packet.time_us,0)==0);extractor.advance();
     }
-    owned=codec.output(&info,1000);
+    auto index=codec.output(&info,1000);
+    if(index>=0) {
+      REQUIRE(std::find(owned.begin(),owned.end(),index)==owned.end());
+      CHECK(codec.output_buffer(index).empty());
+      owned.push_back(index);
+    }
   }
-  REQUIRE(owned==0);CHECK(codec.output_buffer(0).empty());REQUIRE(codec.flush()==0);CHECK(codec.release(0,true)==media::invalid);
+  REQUIRE(owned.size()==4);
+  CHECK(codec.output(&info,0)==-1);
+  REQUIRE(codec.release(owned[2],false)==0);
+  CHECK(codec.release(owned[2],false)==media::invalid);
+  REQUIRE(codec.flush()==0);
+  for(auto index:owned)CHECK(codec.release(index,true)==media::invalid);
   REQUIRE(extractor.seek(0,0)==0);
   int frames=0;bool sent_eos=false,got_eos=false;
   auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -720,8 +1321,8 @@ TEST_CASE("bounded video codec owns buffers across flush EOS surface change and 
     REQUIRE(codec.release(0,true)==0);CHECK(codec.release(0,false)==media::invalid);
   }
   CHECK(got_eos);CHECK(frames==12);
-  while(replacement<6 && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
-  CHECK(off_thread);CHECK(replacement>=6);
+  while(replacement<7 && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+  CHECK(off_thread);CHECK(delivered==5);CHECK(replacement==7);
   REQUIRE(codec.flush()==0);REQUIRE(codec.input(10000)==0);
   REQUIRE(codec.stop()==0);CHECK(codec.output(&info,0)==media::bad_state);
   REQUIRE(codec.start()==0);REQUIRE(codec.input(0)==0);
@@ -732,15 +1333,17 @@ TEST_CASE("Surface video codec converts only rendered pictures, at the consumer'
   // An 8K movie on an XR Surface swapchain (Batman: Arkham Shadow) missed
   // every deadline converting each decoded picture at source size, dropped or not.
   media::Extractor extractor;REQUIRE(extractor.open(video_input())==0);REQUIRE(extractor.select(0)==0);
-  media::Codec codec;std::atomic<int> presented{0},early{0};std::mutex mutex;std::vector<std::int64_t> shown;
+  media::Codec codec;std::atomic<int> presented{0},early{0};std::mutex mutex;std::vector<std::int64_t> shown,timestamps;
+  std::stop_token playback;
   REQUIRE(codec.configure(extractor.tracks()[0],[&](media::VideoFrame& frame) {
     CHECK(frame.width==32);CHECK(frame.height==18);CHECK(frame.rgba.size()==32*18*4);
-    {std::lock_guard lock(mutex);shown.push_back(frame.time_us);}
+    {std::lock_guard lock(mutex);shown.push_back(frame.time_us);timestamps.push_back(frame.surface_timestamp_ns());
+      playback=frame.cancelled;}
     ++presented;frame.rgba={};return 0;
   },[]{return std::pair{32,18};})==0);
   REQUIRE(codec.start()==0);
   media::Codec::Info info;int outputs=0,rendered=0;bool sent_eos=false,got_eos=false;
-  std::vector<std::int64_t> expected;
+  std::vector<std::int64_t> expected,expected_timestamps;
   auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
   while(!got_eos && std::chrono::steady_clock::now()<deadline) {
     if(!sent_eos && codec.input(1000)==0) {
@@ -756,14 +1359,67 @@ TEST_CASE("Surface video codec converts only rendered pictures, at the consumer'
     CHECK(codec.format().width==128);CHECK(info.size==128*72*4);CHECK(codec.output_buffer(0).empty());
     if(outputs++%2) {REQUIRE(codec.release(0,false)==0);continue;}
     auto now=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    auto at=now+20000000;expected.push_back(info.time);++rendered;
+    const std::int64_t at=rendered?now+20000000:0;
+    expected.push_back(info.time);expected_timestamps.push_back(at);++rendered;
     REQUIRE(codec.release(0,true,at)==0);
     // Released pictures appear at their release time, not before.
     while(presented<rendered && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
     if(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()<at)++early;
   }
   CHECK(got_eos);CHECK(outputs==12);CHECK(rendered==6);CHECK(presented==6);CHECK(early==0);
-  std::lock_guard lock(mutex);CHECK(shown==expected);
+  {std::lock_guard lock(mutex);CHECK(shown==expected);CHECK(timestamps==expected_timestamps);}
+  REQUIRE(playback.stop_possible());
+  CHECK_FALSE(playback.stop_requested());
+  REQUIRE(codec.flush()==0);
+  CHECK(playback.stop_requested());
+}
+TEST_CASE("ByteBuffer AVC playback reuses released frames and drains through EOS") {
+  // Optional local 4XVR stress clip: single video track, one sample per frame.
+  const auto* path=std::getenv("VENTURE_TEST_AVC_CLIP");
+  media::Extractor extractor;REQUIRE(extractor.open(video_input(path?path:VENTURE_VIDEO_FIXTURE))==0);
+  REQUIRE(extractor.select(0)==0);
+  auto track=extractor.tracks()[0];REQUIRE(track.mime=="video/avc");
+  media::Codec codec;REQUIRE(codec.configure(track)==0);REQUIRE(codec.start()==0);
+  int sent=0,received=0;
+  std::vector<std::uintptr_t> storage;
+  bool drained=false,eos=false,reused=false;
+  auto begin=std::chrono::steady_clock::now(),warm=begin;
+  while(!eos && std::chrono::steady_clock::now()-begin<std::chrono::seconds(60)) {
+    if(!drained && codec.input(0)==0) {
+      const auto& packet=extractor.sample();
+      if(packet.track<0){REQUIRE(codec.queue(0,0,0,0,4)==0);drained=true;}
+      else {
+        auto input=codec.input_buffer(0);REQUIRE(packet.bytes.size()<=input.size());
+        std::copy(packet.bytes.begin(),packet.bytes.end(),input.begin());
+        REQUIRE(codec.queue(0,0,packet.bytes.size(),packet.time_us,0)==0);
+        ++sent;extractor.advance();
+      }
+    }
+    media::Codec::Info info;
+    auto index=codec.output(&info,1000);
+    if(index==-1 || index==-2)continue;
+    REQUIRE(index==0);
+    eos=(info.flags&4)!=0;
+    if(!eos) {
+      const auto frame=codec.output_buffer(index);
+      REQUIRE(frame.size()==std::size_t(media::nv12_extent(track.width))*media::nv12_extent(track.height)*3/2);
+      // Read both mapped planes while the worker is decoding subsequent frames.
+      if(path) {
+        const auto uv=std::size_t(media::nv12_extent(track.width))*media::nv12_extent(track.height);
+        CHECK(frame[uv]!=std::byte{0});
+        CHECK(frame[uv+1]!=std::byte{0});
+        CHECK(frame[0]!=std::byte{0});
+      }
+      auto address=reinterpret_cast<std::uintptr_t>(frame.data());
+      if(std::find(storage.begin(),storage.end(),address)!=storage.end())reused=true;
+      else storage.push_back(address);
+      if(++received==8)warm=std::chrono::steady_clock::now();
+    }
+    REQUIRE(codec.release(index,false)==0);
+  }
+  CHECK(eos);CHECK(received==sent);CHECK(received>8);CHECK(reused);
+  if(path)std::printf("AVC %dx%d: %d frames, %.1f fps after warmup\n",track.width,track.height,received,
+    (received-8)/std::chrono::duration<double>(std::chrono::steady_clock::now()-warm).count());
 }
 TEST_CASE("ByteBuffer video codecs output NV12 as a Quest decoder does") {
   // Unity's Vulkan AndroidVideoMedia reads ByteBuffer frames and converts only
@@ -797,6 +1453,11 @@ TEST_CASE("ByteBuffer video codecs output NV12 as a Quest decoder does") {
     auto p=rgba.rgba.data()+(y*128+x)*4;
     auto luma=16+(66*p[0]+129*p[1]+25*p[2]+128)/256;
     CHECK(std::abs(int(std::to_integer<std::uint8_t>(nv12[y*128+x]))-luma)<=8);
+  }
+  // Every chroma row is written: an all-zero row shows as a green line (#197).
+  for(int row=0;row<36;++row) {
+    const auto begin=nv12.begin()+128*72+row*128;
+    CHECK_MESSAGE(std::any_of(begin,begin+128,[](std::byte b){return b!=std::byte{0};}),"chroma row ",row);
   }
   REQUIRE(codec.release(0,false)==0);
   // The EOS output carries no picture but still has a full-size buffer, as on
@@ -990,12 +1651,19 @@ TEST_CASE("AImageReader queues window frames as CPU images in RGBA and YUV_420_8
   REQUIRE(call("AImage_getPlaneData",{image,0,h2g(&data),h2g(&length)})==0);
   REQUIRE(length==32);CHECK(g2h<std::uint8_t>(data)[31]==3);
   GuestAddr none=0;CHECK(call("AImageReader_acquireNextImage",{reader,h2g(&none)})==-30001);
+  GuestAddr first_buffer=0,second_buffer=0,reused=0;
+  REQUIRE(call("AImage_getHardwareBuffer",{image,h2g(&first_buffer)})==0);
+  REQUIRE(first_buffer);
   for(int n=0;n<2;++n)REQUIRE(android::publish_window_rgba(native,pixels,4,2)==0);
   GuestAddr second=0,third=0;
   REQUIRE(call("AImageReader_acquireNextImage",{reader,h2g(&second)})==0);
+  REQUIRE(call("AImage_getHardwareBuffer",{second,h2g(&second_buffer)})==0);
+  CHECK(second_buffer!=first_buffer);
   CHECK(call("AImageReader_acquireNextImage",{reader,h2g(&third)})==-30002);  // maxImages acquired
   call("AImage_delete",{image});
   REQUIRE(call("AImageReader_acquireNextImage",{reader,h2g(&third)})==0);
+  REQUIRE(call("AImage_getHardwareBuffer",{third,h2g(&reused)})==0);
+  CHECK(reused==first_buffer);  // only the released image's slot is available
   call("AImage_delete",{second});call("AImage_delete",{third});
   call("AImageReader_delete",{reader});
   CHECK(call("AImageReader_getWindow",{reader,h2g(&window)})==-10003);

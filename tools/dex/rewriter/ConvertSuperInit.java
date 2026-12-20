@@ -41,6 +41,7 @@ final class ConvertSuperInit {
     /** The ordinal-th invoke-direct <init> of method initializes a target with superclass.<init>(params). */
     record Request(String method, int ordinal, String target, String superclass, String[] params) {}
     private final List<Request> requests = new ArrayList<>();
+    private final Set<String> crossPackageCatches = new HashSet<>();
     final Map<String, String> parents = new HashMap<>();
     final Map<String, Set<String>> constructors = new HashMap<>();
     final Map<String, Map<Integer, Site>> sites = new HashMap<>();  // "Lowner;->name(desc)" -> ordinal -> site
@@ -61,8 +62,17 @@ final class ConvertSuperInit {
                 plan.parents.put(cls.className, cls.superClass);
                 Set<String> declared = new HashSet<>();
                 if (cls.methods != null)
-                    for (DexMethodNode m : cls.methods)
+                    for (DexMethodNode m : cls.methods) {
                         if (m.method.getName().equals("<init>")) declared.add(m.method.getDesc());
+                        // R8 can move a handler out of its exception's package (Media3).
+                        // Collect these during the multidex pass: the exception may
+                        // be defined in a different file from the handler.
+                        if (m.codeNode != null && m.codeNode.tryStmts != null)
+                            for (TryCatchNode t : m.codeNode.tryStmts)
+                                for (String type : t.type)
+                                    if (type != null && !samePackage(cls.className, type))
+                                        plan.crossPackageCatches.add(type);
+                    }
                 plan.constructors.put(cls.className, declared);
             }
             for (DexClassNode cls : dex.clzs)
@@ -79,23 +89,27 @@ final class ConvertSuperInit {
         return plan;
     }
 
-    /** Cheap filter: a new-instance type with fewer <init> calls on it than allocations, or a
-     * constructor initializing "this" through a class that is neither it nor its parent. */
+    /** Cheap filter: a new-instance type with fewer <init> calls on it than allocations, or an
+     * <init> call on a type the method never allocates. The latter is a constructor's "this"
+     * call, or a superclass constructor on one branch while another branch calls the class's
+     * own (YouTube VR's LinearLayoutManager: new lj; lj.<init>(lj) or Object.<init>()). */
     private static boolean candidate(DexMethodNode m) {
         if (m.codeNode == null || m.codeNode.stmts == null) return false;
         Map<String, Integer> balance = new HashMap<>();
-        boolean foreign = false;
+        Set<String> initialized = new HashSet<>();
         for (DexStmtNode s : m.codeNode.stmts) {
             if (s instanceof TypeStmtNode t && t.op == Op.NEW_INSTANCE) balance.merge(t.type, 1, Integer::sum);
             else if (init(s) instanceof MethodStmtNode call) {
                 balance.merge(call.method.getOwner(), -1, Integer::sum);
-                foreign = true;
+                initialized.add(call.method.getOwner());
             }
         }
         if (balance.values().stream().anyMatch(v -> v > 0)) return true;
-        // Constructors: an <init> on a type never allocated here may be the "this" call.
-        return foreign && m.method.getName().equals("<init>") && (m.access & DexConstants.ACC_STATIC) == 0
-            && balance.values().stream().anyMatch(v -> v < 0);
+        Set<String> allocated = new HashSet<>();
+        for (DexStmtNode s : m.codeNode.stmts)
+            if (s instanceof TypeStmtNode t && t.op == Op.NEW_INSTANCE) allocated.add(t.type);
+        return !allocated.isEmpty() && !allocated.containsAll(initialized)
+            || m.method.getName().equals("<init>") && (m.access & DexConstants.ACC_STATIC) == 0 && !initialized.isEmpty();
     }
 
     private static MethodStmtNode init(DexStmtNode s) {
@@ -122,14 +136,20 @@ final class ConvertSuperInit {
         }
         if (n == 0) return;
         frames[0] = entry; work.add(0);
-        // A catch handler starts from unknown registers: R8 does not carry an uninitialized
-        // reference into a handler, and an unknown receiver only means "leave the call as is".
+        // A catch handler starts from the registers before any statement its try range covers
+        // (a throwing statement writes nothing). R8 can allocate before a try block and
+        // initialize after it, so the allocation reaches the merge after the handler intact
+        // (androidx datastore's protobuf.G.<init> in FalaVR).
+        List<int[]> ranges = new ArrayList<>();  // start, end, handler
         if (code.tryStmts != null)
-            for (TryCatchNode t : code.tryStmts)
+            for (TryCatchNode t : code.tryStmts) {
+                Integer start = labels.get(t.start), end = labels.get(t.end);
+                if (start == null || end == null) continue;
                 for (var h : t.handler) {
                     Integer at = labels.get(h);
-                    if (at != null && frames[at] == null) { frames[at] = blank(registers); work.add(at); }
+                    if (at != null) ranges.add(new int[]{start, end, at});
                 }
+            }
         Interpreter interpreter = new Interpreter();
         try {
             while (!work.isEmpty()) {
@@ -142,7 +162,15 @@ final class ConvertSuperInit {
                 if (s.op == null || s.op.canContinue()) next.add(i + 1);
                 if (s instanceof JumpStmtNode j) next.add(labels.get(j.label));
                 if (s instanceof BaseSwitchStmtNode sw) for (var l : sw.labels) next.add(labels.get(l));
+                for (int[] r : ranges)
+                    if (i >= r[0] && i < r[1] && s.op != null && s.op != Op.NOP) next.add(-1 - r[2]);
                 for (Integer t : next) {
+                    if (t != null && t < 0) {  // a handler: the state before statement i
+                        int h = -1 - t;
+                        if (frames[h] == null) { frames[h] = blank(registers).init(frames[i]); frames[h].setTmp(UNKNOWN); work.add(h); }
+                        else if (merge(frames[h], frames[i])) work.add(h);
+                        continue;
+                    }
                     if (t == null || t >= n) continue;
                     if (frames[t] == null) { frames[t] = blank(registers).init(after); frames[t].setTmp(after.getTmp()); work.add(t); }
                     else if (merge(frames[t], after)) work.add(t);
@@ -214,9 +242,16 @@ final class ConvertSuperInit {
 
     static String desc(String[] params) { return "(" + String.join("", params) + ")V"; }
 
+    private static boolean samePackage(String a, String b) {
+        int slash = a.lastIndexOf('/');
+        return slash == b.lastIndexOf('/') && a.regionMatches(0, b, 0, slash + 1);
+    }
+
     /** Applies the plan to one DEX before translation. */
     void apply(DexFileNode dex) {
         for (DexClassNode cls : dex.clzs) {
+            // HotSpot checks class accessibility when resolving a catch type.
+            if (crossPackageCatches.contains(cls.className)) cls.access |= DexConstants.ACC_PUBLIC;
             if (cls.methods != null)
                 for (DexMethodNode m : cls.methods) {
                     Map<Integer, Site> at = sites.get(key(m.method));

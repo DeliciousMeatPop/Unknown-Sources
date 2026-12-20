@@ -1,3 +1,4 @@
+#include "core/stall_watch.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include "common/log.h"
 #include "core/process.h"
 #include "gfx/texture_decode.h"
+#include "gfx/shared_texture.h"
 #include "hle/gles/gles_state.h"
 #include "core/memory_pressure.h"
 
@@ -414,10 +416,12 @@ void compressed_image(GLenum target, GLint level, GLenum format, GLsizei w,
 }
 void image2(GLenum t, GLint l, GLenum f, GLsizei w, GLsizei h, GLint b,
             GLsizei s, const void* p) {
+  stall_watch::texture_upload();
   compressed_image(t, l, f, w, h, 1, b, s, p, false);
 }
 void image3(GLenum t, GLint l, GLenum f, GLsizei w, GLsizei h, GLsizei d,
             GLint b, GLsizei s, const void* p) {
+  stall_watch::texture_upload();
   compressed_image(t, l, f, w, h, d, b, s, p, true);
 }
 // BC7 regions start on a 4x4 block and end on one or at the level's edge.
@@ -530,10 +534,12 @@ void compressed_sub(GLenum target, GLint level, GLint x, GLint y, GLint z,
 }
 void sub2(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f,
           GLsizei s, const void* p) {
+  stall_watch::texture_upload();
   compressed_sub(t, l, x, y, 0, w, h, 1, f, s, p, false);
 }
 void sub3(GLenum t, GLint l, GLint x, GLint y, GLint z, GLsizei w, GLsizei h,
           GLsizei d, GLenum f, GLsizei s, const void* p) {
+  stall_watch::texture_upload();
   compressed_sub(t, l, x, y, z, w, h, d, f, s, p, true);
 }
 void storage(GLenum target, GLsizei levels, GLenum format, GLsizei w, GLsizei h,
@@ -633,9 +639,11 @@ void delete_textures(GLsizei n, const GLuint* ids) {
       }
     }
   delete_buffer_textures(n, ids);
+  external_textures_deleted(n, ids);
 }
 void tex_image2(GLenum t, GLint l, GLint f, GLsizei w, GLsizei h, GLint b,
                 GLenum format, GLenum type, const void* p) {
+  stall_watch::texture_upload();
   if (!materialize_buffer_maps()) return;
   settle_target(t);
   preserve_gl_errors();
@@ -645,6 +653,7 @@ void tex_image2(GLenum t, GLint l, GLint f, GLsizei w, GLsizei h, GLint b,
 }
 void tex_image3(GLenum t, GLint l, GLint f, GLsizei w, GLsizei h, GLsizei d,
                 GLint b, GLenum format, GLenum type, const void* p) {
+  stall_watch::texture_upload();
   if (!materialize_buffer_maps()) return;
   settle_target(t);
   preserve_gl_errors();
@@ -661,6 +670,7 @@ bool emulated_level(GLenum target, GLint level) {
 }
 void tex_sub2(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h,
               GLenum f, GLenum type, const void* p) {
+  stall_watch::texture_upload();
   if (!materialize_buffer_maps()) return;
   if (emulated_level(t, l)) {
     gl_error(GL_INVALID_OPERATION);
@@ -671,6 +681,7 @@ void tex_sub2(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h,
 }
 void tex_sub3(GLenum t, GLint l, GLint x, GLint y, GLint z, GLsizei w,
               GLsizei h, GLsizei d, GLenum f, GLenum type, const void* p) {
+  stall_watch::texture_upload();
   if (!materialize_buffer_maps()) return;
   if (emulated_level(t, l)) {
     gl_error(GL_INVALID_OPERATION);
@@ -800,6 +811,10 @@ void active_texture(GLenum unit) {
     state->active_texture_unit = unit - GL_TEXTURE0;
 }
 void bind_texture(GLenum target, GLuint texture) {
+  if (target == GL_TEXTURE_EXTERNAL_OES) {
+    bind_external_texture(texture);
+    return;
+  }
   angle_function<PFNGLBINDTEXTUREPROC, "glBindTexture">()(target, texture);
   const int slot = unit_slot(target);
   auto* state = current_gl_dispatch_state();

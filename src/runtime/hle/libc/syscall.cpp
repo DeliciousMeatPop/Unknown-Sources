@@ -4,6 +4,7 @@
 #include "core/syscall_runtime.h"
 #include "core/signals.h"
 #include "common/log.h"
+#include <algorithm>
 #include <array>
 #include <set>
 
@@ -90,6 +91,9 @@ struct KernelAction {
 std::int64_t syscall_fn(CallContext& c, std::uint64_t number, VarArgs args) {
   std::uint64_t a[6];
   for (auto& v : a) v = args.next<std::uint64_t>();
+  c.thread().syscall_detail.store(std::uint32_t(std::min<std::uint64_t>(number, 0xfffe) + 1) |
+                                      (number == 98 ? (std::uint32_t(a[1] & 127) + 1) << 16 : 0),
+                                  std::memory_order_relaxed);
   return result(syscall_impl(c.thread(), number, a));
 }
 bool try_syscall(CallContext& c) {
@@ -97,16 +101,30 @@ bool try_syscall(CallContext& c) {
   const auto number = arm ? std::uint32_t(c.x(0)) : c.x(0);
   if (number != (arm ? 240u : 98u)) return false;
   const auto op = static_cast<unsigned>(c.x(2));
-  // Only FUTEX_WAKE completes here. Waits, bitset operations and every other
-  // syscall retain the run-loop path, including its signal/re-entry contract.
+  const int command = op & 127;
+  // FUTEX_WAKE (and A64 FUTEX_WAKE_BITSET) complete directly in-JIT.
   // All consumed arguments fit in registers in both bionic calling ABIs.
-  if ((op & 127) != 1) return false;
-  const auto address = arm ? std::uint32_t(c.x(1)) : c.x(1);
-  const auto count = static_cast<std::int32_t>(c.x(3));
-  const auto value = !address || (address & 3) || count < 0
-      ? -err::einval : futex_wake(address, count);
-  c.return_x(arm ? std::uint32_t(result(value)) : std::uint64_t(result(value)));
-  return true;
+  if (command == 1 || (!arm && command == 10)) {
+    const auto address = arm ? std::uint32_t(c.x(1)) : c.x(1);
+    const auto count = static_cast<std::int32_t>(c.x(3));
+    const auto bitset = command == 10 ? static_cast<std::uint32_t>(c.x(6)) : UINT32_MAX;
+    const auto value = !address || (address & 3) || count < 0 || !bitset
+        ? -err::einval : futex_wake(address, count, bitset);
+    c.return_x(arm ? std::uint32_t(result(value)) : std::uint64_t(result(value)));
+    return true;
+  }
+  // Untimed A64 FUTEX_WAIT / FUTEX_WAIT_BITSET: if the word already differs from
+  // expected, return -EAGAIN in-JIT without halting or locking a futex bucket.
+  if (!arm && (command == 0 || command == 9) && c.x(4) == 0) {
+    const auto address = c.x(1);
+    const auto expected = static_cast<std::uint32_t>(c.x(3));
+    const auto bitset = command == 9 ? static_cast<std::uint32_t>(c.x(6)) : UINT32_MAX;
+    if (address && !(address & 3) && bitset && futex_wait_already_changed(address, expected)) {
+      c.return_x(std::uint64_t(result(-err::eagain)));
+      return true;
+    }
+  }
+  return false;
 }
 std::int64_t getrandom_fn(void* p, std::uint64_t n, unsigned flags) {
   if (flags & ~3u) return failure(err::einval);
@@ -139,11 +157,12 @@ constexpr ArmCall arm_calls[] = {
   {283,"connect",3}, {284,"listen",2}, {285,"accept",3}, {286,"getsockname",3},
   {287,"getpeername",3}, {288,"socketpair",4}, {289,"send",4}, {290,"sendto",6},
   {291,"recv",4}, {292,"recvfrom",6}, {293,"shutdown",2}, {294,"setsockopt",5},
-  {295,"getsockopt",5}, {322,"openat",4}, {323,"mkdirat",3}, {327,"fstatat64",4},
+  {295,"getsockopt",5}, {316,"inotify_init",0}, {317,"inotify_add_watch",3}, {318,"inotify_rm_watch",2},
+  {322,"openat",4}, {323,"mkdirat",3}, {327,"fstatat64",4},
   {328,"unlinkat",3}, {329,"renameat",4}, {332,"readlinkat",4}, {334,"faccessat",4},
   {350,"timerfd_create",2}, {353,"timerfd_settime",4}, {354,"timerfd_gettime",2},
   {356,"eventfd",2}, {357,"epoll_create1",1}, {358,"dup3",3}, {359,"pipe2",2},
-  {366,"accept4",4}, {369,"prlimit64",4}, {384,"getrandom",3}
+  {360,"inotify_init1",1}, {366,"accept4",4}, {369,"prlimit64",4}, {384,"getrandom",3}
 };
 const ArmCall* arm_call(unsigned n) {
   for (const auto& call : arm_calls) if (call.number == n) return &call;
@@ -284,6 +303,15 @@ std::int64_t syscall_impl(GuestThread& t, std::uint64_t n, const std::uint64_t* 
       break;
     case 25:
       return fd_fcntl(a[0], a[1], a[2]);
+    case 26:
+      name = "inotify_init1";
+      break;
+    case 27:
+      name = "inotify_add_watch";
+      break;
+    case 28:
+      name = "inotify_rm_watch";
+      break;
     case 29:
       return fd_ioctl(a[0], a[1], g2h(a[2]));
     case 34:

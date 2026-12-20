@@ -36,11 +36,12 @@ MANUAL_EXT = [
     'XR_FB_passthrough', 'XR_META_boundary_visibility',
     'XR_FB_spatial_entity', 'XR_FB_spatial_entity_query', 'XR_FB_spatial_entity_storage',
     'XR_FB_scene', 'XR_FB_scene_capture', 'XR_EXT_debug_utils', 'XR_META_passthrough_color_lut',
+    'XR_FB_spatial_entity_container', 'XR_META_spatial_entity_discovery', 'XR_META_spatial_entity_mesh',
 ]
 MANUAL = set('''xrGetInstanceProcAddr xrEnumerateApiLayerProperties
 xrEnumerateInstanceExtensionProperties xrCreateInstance xrDestroyInstance
 xrGetInstanceProperties xrGetSystem xrGetSystemProperties xrCreateSession
-xrDestroySession xrCreateReferenceSpace xrDestroySpace xrBeginSession xrEndSession xrRequestExitSession xrPollEvent xrWaitFrame xrBeginFrame
+xrDestroySession xrCreateReferenceSpace xrGetReferenceSpaceBoundsRect xrDestroySpace xrBeginSession xrEndSession xrRequestExitSession xrPollEvent xrWaitFrame xrBeginFrame
 xrEndFrame xrEnumerateSwapchainFormats xrCreateSwapchain xrDestroySwapchain
 xrEnumerateSwapchainImages xrAcquireSwapchainImage xrWaitSwapchainImage
 xrReleaseSwapchainImage xrSuggestInteractionProfileBindings
@@ -48,6 +49,8 @@ xrGetCurrentInteractionProfile xrInitializeLoaderKHR xrCreateHandTrackerEXT
 xrDestroyHandTrackerEXT xrLocateHandJointsEXT xrGetHandMeshFB xrLocateSpaces
 xrGetDeviceSampleRateFB xrEnumerateBoundSourcesForAction xrGetInputSourceLocalizedName xrApplyHapticFeedback xrStopHapticFeedback
 xrCreateActionSpace xrLocateSpace xrPerfSettingsSetPerformanceLevelEXT xrEnumerateViewConfigurationViews
+xrEnumeratePerformanceMetricsCounterPathsMETA xrSetPerformanceMetricsStateMETA xrGetPerformanceMetricsStateMETA
+xrQueryPerformanceMetricsCounterMETA
 xrCreateActionSet xrDestroyActionSet xrCreateAction xrDestroyAction xrAttachSessionActionSets xrSyncActions
 xrGetActionStateBoolean xrGetActionStateFloat xrGetActionStateVector2f xrGetActionStatePose'''.split())
 
@@ -124,6 +127,12 @@ def generate(registry, output, check=False):
         if name.startswith('xrDestroy'):
             # An asynchronous host xrEndFrame may still reference the object.
             code.append('  venture::xr::session().finish_host_end();')
+        if params[0].findtext('type') == 'XrSession':
+            args = args.replace('session,', 'host_session(session),', 1)
+        if name == 'xrLocateViews':
+            code.append('  auto native = *viewLocateInfo;')
+            code.append('  native.space = host_space(native.space);')
+            args = args.replace('viewLocateInfo,', '&native,')
         code.append(f'  auto result = host_call<PFN_{name}, "{name}">({args});')
         if name.startswith('xrCreate'):
             last = params[-1]; typ = last.findtext('type'); pname = last.findtext('name')
@@ -157,7 +166,7 @@ def generate(registry, output, check=False):
     xr_a32.generate(xml, types, commands, selected, emit, output, ROOT / 'src/runtime/core/generated')
     mock = ROOT / 'tests/mock_openxr_runtime'
     if (mock / 'runtime.cpp').exists():
-        implemented = set(re.findall(r'XrResult\s+m_(xr\w+)\(', (mock / 'runtime.cpp').read_text()))
+        implemented = set(re.findall(r'XrResult\s+(?:XRAPI_CALL\s+)?m_(xr\w+)\(', (mock / 'runtime.cpp').read_text()))
         lines, entries = [], []
         for name in sorted(selected):
             cmd = commands[name]

@@ -1,4 +1,8 @@
 #include "java/execution_freeze.h"
+
+#include <chrono>
+#include <thread>
+#include <unordered_map>
 #include "java/jvm.h"
 #include "java/internal.h"
 #include "platform/file_activity.h"
@@ -22,6 +26,12 @@ void JNICALL thread_start(jvmtiEnv*, JNIEnv*, jthread) {
 }
 struct ExecutionFreeze::Impl {
   jvmtiEnv* ti = nullptr;
+  // Per application thread (Thread.threadId): CPU time and wall clock at the
+  // start of the current window, and whether the last full window was idle.
+  struct CpuWindow { jlong cpu = 0; std::chrono::steady_clock::time_point wall; bool idle = false, judged = false; };
+  std::unordered_map<jlong, CpuWindow> cpu;
+  std::chrono::nanoseconds cpu_window{};
+  bool cpu_time = false;
   std::vector<jthread> suspended;
   bool owner = false;
   jclass failure_class = nullptr;
@@ -41,7 +51,9 @@ struct ExecutionFreeze::Impl {
     ti->DisposeEnvironment();
   }
 };
-ExecutionFreeze::ExecutionFreeze() : impl_(std::make_unique<Impl>()) {
+ExecutionFreeze::ExecutionFreeze() : ExecutionFreeze(default_cpu_window) {}
+ExecutionFreeze::ExecutionFreeze(std::chrono::nanoseconds cpu_window) : impl_(std::make_unique<Impl>()) {
+  impl_->cpu_window = cpu_window;
   auto* env = host_env();
   if (!env) return;
   auto cls = env->FindClass("com/venture/runtime/AppMain");
@@ -146,6 +158,25 @@ bool in_network_wait(jvmtiEnv* ti, jthread thread, jint state) {
     return (c == "Ljava/net/Inet4AddressImpl;" || c == "Ljava/net/Inet6AddressImpl;") && m == "lookupAllHostAddr";
   });
 }
+// A thread in Thread.sleep: it waits out a timer and does no work. JVMTI reports
+// it RUNNABLE, not in native, while it enters or leaves a short sleep, so a
+// thread that polls with sleep(0) or sleep(1) looked busy for a whole quit
+// (4XVR's Thread-12 held its quit for the full bound).
+bool in_sleep(jvmtiEnv* ti, jthread thread) {
+  jvmtiFrameInfo top{}; jint read{};
+  if (ti->GetStackTrace(thread, 0, 1, &top, &read) != JVMTI_ERROR_NONE || read != 1) return false;
+  char* method = nullptr; jclass cls{}; char* signature = nullptr;
+  bool match = false;
+  if (ti->GetMethodName(top.method, &method, nullptr, nullptr) == JVMTI_ERROR_NONE &&
+      ti->GetMethodDeclaringClass(top.method, &cls) == JVMTI_ERROR_NONE &&
+      ti->GetClassSignature(cls, &signature, nullptr) == JVMTI_ERROR_NONE)
+    match = std::string_view(signature) == "Ljava/lang/Thread;" &&
+            (std::string_view(method) == "sleep0" || std::string_view(method) == "sleepNanos0");
+  if (method) ti->Deallocate(reinterpret_cast<unsigned char*>(method));
+  if (signature) ti->Deallocate(reinterpret_cast<unsigned char*>(signature));
+  if (cls) host_env()->DeleteLocalRef(cls);
+  return match;
+}
 // A read-only runtime query (a game polling Debug.getMemoryInfo from a timer):
 // its native neither runs guest code nor writes data, and the thread stops
 // on its return to Java.
@@ -153,6 +184,21 @@ bool in_host_query(jvmtiEnv* ti, jthread thread, jint state) {
   return top_native_is(ti, thread, state, [](std::string_view c, std::string_view m) {
     constexpr std::string_view queries[] = {"processMemory", "debuggerConnected", "systemProperty", "isMusicActive",
                                             "audioOutputProperties", "audioDevices"};
+    // The 2D panel's input thread waits in nativeEvents for the window's next
+    // events; it posts them to the main thread and runs no app code itself.
+    if (c == "Lcom/venture/runtime/layoutlib/PanelHost;") return m == "nativeEvents";
+    // The gamepad thread polls the host's pads in nativeWait the same way.
+    if (c == "Lcom/venture/runtime/Gamepads;") return m == "nativeWait";
+    // A player can poll local file and volume metadata until suspension.
+    // These JDK natives only return metadata. They cannot
+    // mutate a save or do more work before returning to suspended Java.
+    if (c == "Lsun/nio/fs/WindowsNativeDispatcher;")
+      return m == "GetVolumePathName0" || m == "GetFileAttributesEx0";
+    if (c == "Ljava/io/WinNTFileSystem;" || c == "Ljava/io/UnixFileSystem;")
+      return m == "getBooleanAttributes0";
+    // The async codec worker only waits on a condition variable here. It
+    // returns to Java before dequeuing buffers or delivering callbacks.
+    if (c == "Landroid/media/MediaCodec;") return m == "nativeWaitForActivity";
     return c == "Lcom/venture/runtime/NativeHost;" && std::ranges::find(queries, m) != std::end(queries);
   });
 }
@@ -183,6 +229,48 @@ std::string describe(jvmtiEnv* ti, jthread thread, jint state) {
   return out;
 }
 }  // namespace
+namespace {
+// A thread that polls (checks a clock or a flag, then sleeps briefly) is caught
+// between sleeps now and then although it does no work: 4XVR's MediaParamLib
+// worker held every quit open. Over a one-second window it uses a few percent
+// of a CPU; a save in Java runs flat out, and one waiting on the disk sits in a
+// file native, which is judged apart. Windows counts thread CPU time in
+// scheduler quanta (about 15.6 ms), so a short window or a low threshold turns
+// one quantum into a false busy verdict.
+constexpr double idle_cpu_share = 0.20;
+}  // namespace
+bool ExecutionFreeze::idle_by_cpu(void* thread_object) {
+  auto& p = *impl_;
+  auto thread = static_cast<jthread>(thread_object);
+  if (!p.cpu_time) return false;
+  auto* env = host_env();
+  static jmethodID thread_id = [&] {
+    auto cls = env->FindClass("java/lang/Thread");
+    auto id = env->GetMethodID(cls, "threadId", "()J");
+    env->DeleteLocalRef(cls);
+    return id;
+  }();
+  if (!thread_id) return false;
+  const jlong id = env->CallLongMethod(thread, thread_id);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  jlong cpu{};
+  if (p.ti->GetThreadCpuTime(thread, &cpu) != JVMTI_ERROR_NONE) return false;
+  const auto now = std::chrono::steady_clock::now();
+  auto [it, fresh] = p.cpu.try_emplace(id);
+  auto& window = it->second;
+  if (fresh || cpu < window.cpu) {
+    window = {cpu, now, false, false};
+    return false;
+  }
+  const auto wall = std::chrono::duration_cast<std::chrono::nanoseconds>(now - window.wall).count();
+  if (now - window.wall >= p.cpu_window) {
+    window.idle = double(cpu - window.cpu) < idle_cpu_share * double(wall);
+    window.judged = true;
+    window.cpu = cpu;
+    window.wall = now;
+  }
+  return window.judged && window.idle;
+}
 bool ExecutionFreeze::application_quiet(std::string* error, bool* saving) {
   if (saving) *saving = false;
   auto fail = [&](const char* reason) { if (error) *error = reason; return false; };
@@ -190,6 +278,13 @@ bool ExecutionFreeze::application_quiet(std::string* error, bool* saving) {
   if (!host_vm()) return fail("Java VM unavailable");
   if (!p.ti && host_vm()->GetEnv(reinterpret_cast<void**>(&p.ti), JVMTI_VERSION_1_2) != JNI_OK)
     return fail("JVMTI quiescence unavailable");
+  if (!p.cpu_time) {
+    jvmtiCapabilities potential{}, wanted{};
+    if (p.ti->GetPotentialCapabilities(&potential) == JVMTI_ERROR_NONE && potential.can_get_thread_cpu_time) {
+      wanted.can_get_thread_cpu_time = 1;
+      p.cpu_time = p.ti->AddCapabilities(&wanted) == JVMTI_ERROR_NONE;
+    }
+  }
   jthread current{};
   if (p.ti->GetCurrentThread(&current) != JVMTI_ERROR_NONE) return fail("JVMTI current thread unavailable");
   auto* env = host_env();
@@ -208,7 +303,7 @@ bool ExecutionFreeze::application_quiet(std::string* error, bool* saving) {
       if (result != JVMTI_ERROR_NONE && result != JVMTI_ERROR_THREAD_NOT_ALIVE) quiet = false, unknown = true;
       if (result == JVMTI_ERROR_NONE && (state & JVMTI_THREAD_STATE_RUNNABLE) &&
           !in_application_native(p.ti, env, threads[i], state) && !in_network_wait(p.ti, threads[i], state) &&
-          !in_host_query(p.ti, threads[i], state)) {
+          !in_host_query(p.ti, threads[i], state) && !in_sleep(p.ti, threads[i])) {
         bool application = false;
         std::string name = "?";
         jvmtiThreadInfo info{};
@@ -232,6 +327,7 @@ bool ExecutionFreeze::application_quiet(std::string* error, bool* saving) {
             env->DeleteLocalRef(cls);
           }
         }
+        if (application && !in_file_native(p.ti, threads[i], state) && idle_by_cpu(threads[i])) application = false;
         if (application) {
           quiet = false;
           only_files = only_files && in_file_native(p.ti, threads[i], state);
@@ -289,6 +385,7 @@ bool ExecutionFreeze::freeze(std::string* error) {
   jthread* threads = nullptr;
   status = p.ti->GetAllThreads(&count, &threads);
   if (status != JVMTI_ERROR_NONE) { env->DeleteLocalRef(current); return fail("JVMTI thread census", status); }
+  const auto drain_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
   bool complete = true;
   std::string blocker;  // the first application thread still running native code
   for (jint i = 0; i < count; ++i) {
@@ -325,6 +422,20 @@ bool ExecutionFreeze::freeze(std::string* error) {
             } else complete = false;
           }
         }
+        auto active_native = [&](jint state) {
+          return (state & JVMTI_THREAD_STATE_IN_NATIVE) &&
+                 !(state & (JVMTI_THREAD_STATE_WAITING | JVMTI_THREAD_STATE_SLEEPING |
+                            JVMTI_THREAD_STATE_BLOCKED_ON_MONITOR_ENTER)) &&
+                 !in_application_native(p.ti, env, threads[i], state) &&
+                 !in_network_wait(p.ti, threads[i], state) && !in_host_query(p.ti, threads[i], state);
+        };
+        // A player can still be finishing a database call or UI draw.
+        // Let short calls return before suspension, sharing one time
+        // budget across threads. The post-suspension check is authoritative.
+        jint before{};
+        while (app_thread && std::chrono::steady_clock::now() < drain_end &&
+               p.ti->GetThreadState(threads[i], &before) == JVMTI_ERROR_NONE && active_native(before))
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
         status = p.ti->SuspendThread(threads[i]);
         if (status == JVMTI_ERROR_NONE) {
           auto ref = static_cast<jthread>(env->NewGlobalRef(threads[i]));
@@ -343,11 +454,7 @@ bool ExecutionFreeze::freeze(std::string* error) {
           jint suspended_frames = -1;
           const bool java_left = p.ti->GetFrameCount(threads[i], &suspended_frames) == JVMTI_ERROR_NONE &&
                                  suspended_frames == 0;
-          if (app_thread && !java_left && (state & JVMTI_THREAD_STATE_IN_NATIVE) &&
-              !(state & (JVMTI_THREAD_STATE_WAITING | JVMTI_THREAD_STATE_SLEEPING |
-                         JVMTI_THREAD_STATE_BLOCKED_ON_MONITOR_ENTER)) &&
-              !in_application_native(p.ti, env, threads[i], state) && !in_network_wait(p.ti, threads[i], state) &&
-              !in_host_query(p.ti, threads[i], state)) {
+          if (app_thread && !java_left && active_native(state)) {
             complete = false;
             if (blocker.empty()) blocker = describe(p.ti, threads[i], state);
           }

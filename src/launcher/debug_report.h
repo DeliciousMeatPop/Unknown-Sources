@@ -12,6 +12,15 @@ struct DebugReport {
   std::string game;         // its name, when known
   std::string app_id;       // its library id, which keys its own settings; empty: global settings only
   fs::path plan;            // its installation manifest, when installed
+  // On a headset: the headset check (headset_play.h) and the logs of the
+  // Venture libraries inside the game.
+  std::string headset;
+  std::vector<fs::path> headset_logs;
+  // Games run in Venture's runtime here (HostFeatures::runtime). False where
+  // they are the device's own apps: the report then leaves out the PC's VR
+  // runtime, its processes, the launch environment and the runtime settings,
+  // and names the Headset section for what happened.
+  bool runtime = true;
   // Text removed wherever it appears: account ids, keys, aliases and names.
   std::vector<std::string> private_text;
 };
@@ -32,6 +41,9 @@ fs::path write_debug_report(const DebugReport &request);
 // The id of the game launched last, from launcher.log's launch lines, which are in launch order
 // whatever the PC's clock did; empty when the log names none.
 std::string last_launched_app(const fs::path &logs);
+// The package of the last game launched: launcher.log's last launch when it has a runtime log,
+// else the most recently written runtime log (file times can be out of order after a clock jump).
+std::string latest_launched_package(const fs::path &data);
 // Uploads a written report to the PrivateBin server as an encrypted paste that
 // expires after 30 days and returns its link (the key is only in the link).
 // Throws when it cannot.

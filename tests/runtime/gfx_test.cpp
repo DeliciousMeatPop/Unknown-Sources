@@ -3,15 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <random>
 #include <set>
 #include <thread>
+#include <vector>
 #include <zlib.h>
 
 #include "android/native_window.h"
@@ -21,6 +24,8 @@
 #include "core/process.h"
 #include "core/pipeline_stats.h"
 #include "gfx/angle.h"
+#include "gfx/anisotropy.h"
+#include "gfx/foveation.h"
 #include "gfx/blob_cache.h"
 #include "gfx/dispatch.h"
 #include "gfx/gpu_device.h"
@@ -35,6 +40,7 @@
 #include "hle/vulkan/timing.h"
 #include "platform/profile.h"
 #include "common/json.h"
+#include "common/log.h"
 #include "common/paths.h"
 #include "xr/xr_images.h"
 #include "gfx_test_support.h"
@@ -160,14 +166,11 @@ std::array<std::uint8_t, 16> constant_block(std::uint8_t r, std::uint8_t g,
   return {0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
           r,    r,    g,    g,    b,    b,    a,    a};
 }
-std::array<std::uint8_t, 4> sample_texture(GLuint texture) {
+std::array<std::uint8_t, 4> render_pixel(const char* fs, GLuint texture) {
   const char* vs =
       "#version 300 es\nvoid main(){ vec2 "
       "p=vec2((gl_VertexID<<1)&2,gl_VertexID&2); "
       "gl_Position=vec4(p*2.0-1.0,0,1); }";
-  const char* fs =
-      "#version 300 es\nprecision highp float; uniform sampler2D source; out "
-      "vec4 color; void main(){color=texture(source,vec2(0.5));}";
   GLuint shaders[2]{};
   for (int i = 0; i < 2; ++i) {
     shaders[i] = static_cast<GLuint>(
@@ -196,9 +199,14 @@ std::array<std::uint8_t, 4> sample_texture(GLuint texture) {
        GL_TEXTURE_2D, output, 0);
   REQUIRE(call("glCheckFramebufferStatus", GL_FRAMEBUFFER) ==
           GL_FRAMEBUFFER_COMPLETE);
-  call("glBindTexture", GL_TEXTURE_2D, texture);
-  call("glTexParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  call("glTexParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  if (texture) {
+    call("glBindTexture", GL_TEXTURE_2D, texture);
+    call("glTexParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    call("glTexParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  } else {
+    call("glClearColor", 1.f, 0.f, 0.f, 1.f);
+    call("glClear", GL_COLOR_BUFFER_BIT);
+  }
   call("glViewport", 0, 0, 1, 1);
   call("glDrawArrays", GL_TRIANGLES, 0, 3);
   std::array<std::uint8_t, 4> pixel{};
@@ -211,7 +219,21 @@ std::array<std::uint8_t, 4> sample_texture(GLuint texture) {
   for (auto shader : shaders) call("glDeleteShader", shader);
   return pixel;
 }
+std::array<std::uint8_t, 4> sample_texture(GLuint texture) {
+  const char* fs =
+      "#version 300 es\nprecision highp float; uniform sampler2D source; out "
+      "vec4 color; void main(){color=texture(source,vec2(0.5));}";
+  return render_pixel(fs, texture);
+}
 }  // namespace
+TEST_CASE("GLES framebuffer fetch reads the previous offscreen color") {
+  if (!have_angle()) return;
+  EglSession egl;
+  const auto pixel = render_pixel(
+      "#version 300 es\n#extension GL_EXT_shader_framebuffer_fetch : require\n"
+      "precision highp float; layout(location=0) inout vec4 color; void main(){color=color.grba;}", 0);
+  CHECK(pixel == std::array<std::uint8_t, 4>{0, 255, 0, 255});
+}
 TEST_CASE("GLES shadow maps preserve data and report mapping state with native validity fallback") {
   if (!have_angle()) return;
   EglSession egl;
@@ -380,14 +402,26 @@ TEST_CASE("GLES streaming maps keep no CPU mirror until a map preserves unwritte
   CHECK(call("glGetError") == GL_NO_ERROR);
   call("glDeleteBuffers", 1, &buffer);
 }
+TEST_CASE("GLES program cache keys distinguish shader initialization on the same renderer") {
+  constexpr auto version = "OpenGL ES 3.2 (ANGLE)";
+  constexpr auto init = "forceInitShaderVariables";
+  const auto key = gfx::host_gl_version(version, "GPU A", init);
+  CHECK(key != gfx::host_gl_version(version, "GPU A", {}));
+  CHECK(key != gfx::host_gl_version(version, "GPU B", init));
+  CHECK(key.starts_with(version));
+}
 TEST_CASE("gfx ANGLE binary cache identity and UE4 stereo framebuffer replay") {
   if (!have_angle()) return;
   EglSession egl;
+  // Tales uses a signed counter and an accumulator before assigning either.
+  // Bound this fixture independently so a regression cannot hang the GPU.
   const char* sources[] = {
       "#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,"
       "gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.5,1);}",
       "#version 300 es\nprecision highp float;uniform vec4 eyeColor;"
-      "out vec4 color;void main(){color=eyeColor;}"};
+      "out vec4 color;void main(){highp int tap;vec4 sum;"
+      "for(int n=0;n<4;++n){if(tap>=4)break;sum+=eyeColor*0.25;++tap;}"
+      "color=tap==4?sum:vec4(0.0);}"};
   GLuint shaders[2]{};
   const auto original = static_cast<GLuint>(call("glCreateProgram"));
   call("glProgramParameteri", original, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
@@ -442,6 +476,12 @@ TEST_CASE("gfx ANGLE binary cache identity and UE4 stereo framebuffer replay") {
   INFO(std::string_view(compatibility.data(), compatibility.size()));
   CHECK(version.find(std::string_view(compatibility.data(), compatibility.size())) !=
         std::string_view::npos);
+  // ANGLE accepts binaries made without local initialization. UE4 must see
+  // a different cache key even when ANGLE and the GPU driver are unchanged.
+  const auto raw = gfx::angle_function<PFNGLGETSTRINGPROC>("glGetString");
+  const auto* driver_version = reinterpret_cast<const char*>(raw(GL_VERSION));
+  const auto* renderer = reinterpret_cast<const char*>(raw(GL_RENDERER));
+  CHECK(version == gfx::host_gl_version(driver_version, renderer, "forceInitShaderVariables"));
 
   // Replay the observed Vader path: cached program, ordinary packed 2D eye
   // texture, reversed depth (clear 0 / GEQUAL), and depth/stencil discard.
@@ -802,7 +842,25 @@ TEST_CASE("gfx desktop multisample-to-texture resolves antialiased guest eye buf
   call("glDeleteProgram", program);
   for (auto shader : shaders) call("glDeleteShader", shader);
 }
-TEST_CASE("gfx relaxed SPIR-V keeps fp16 except vector magnitudes") {
+TEST_CASE("gfx packed vertex texture samples retain low bits through conversion to uint") {
+  std::vector<std::uint32_t> module{
+      0x07230203, 0x10000, 0, 40, 0,
+      0x5000f, 0, 1, 0x6e69616d, 0, // vertex entry point
+      0x30047, 10, 0,               // RelaxedPrecision on the sample
+      0x30047, 11, 0,               // unrelated relaxed value
+      0x70058, 2, 10, 3, 4, 2, 5,  // OpImageSampleExplicitLod
+      0x4006d, 6, 12, 10};          // OpConvertFToU
+  std::vector<std::uint32_t> out;
+  CHECK_FALSE(venture::gfx::promote_relaxed_precision(module, out));
+  module.insert(module.end(), {0x500c7, 6, 13, 12, 7}); // OpBitwiseAnd
+  REQUIRE(venture::gfx::promote_relaxed_precision(module, out));
+  auto expected = module;
+  expected.erase(expected.begin() + 10, expected.begin() + 13);
+  CHECK(out == expected);
+  module[6] = 4; // fragment shader
+  CHECK_FALSE(venture::gfx::promote_relaxed_precision(module, out));
+}
+TEST_CASE("gfx relaxed SPIR-V promotes vector magnitudes") {
   constexpr std::uint32_t relaxed = 0;
   auto op = [](std::uint32_t code, std::initializer_list<std::uint32_t> operands) {
     std::vector<std::uint32_t> words{std::uint32_t(operands.size() + 1) << 16 | code};
@@ -826,7 +884,7 @@ TEST_CASE("gfx relaxed SPIR-V keeps fp16 except vector magnitudes") {
   add(op(12, {2, 16, 1, 67, 10, 10})); // %16 = Distance %10 %10
   add(op(133, {2, 17, 11, 11}));       // %17 = OpFMul of the length: stays fp16
   std::vector<std::uint32_t> out;
-  REQUIRE(venture::gfx::promote_relaxed_magnitudes(module, out));
+  REQUIRE(venture::gfx::promote_relaxed_precision(module, out));
   std::set<std::uint32_t> still;
   for (std::size_t i = 5; i < out.size(); i += out[i] >> 16)
     if ((out[i] & 0xffff) == 71 && out[i + 2] == relaxed) still.insert(out[i + 1]);
@@ -834,8 +892,50 @@ TEST_CASE("gfx relaxed SPIR-V keeps fp16 except vector magnitudes") {
   CHECK(out.size() == module.size() - 5 * 3);
   // Nothing to promote, or not SPIR-V: the module is used as it is.
   std::vector<std::uint32_t> plain(module.begin(), module.begin() + 5);
-  CHECK_FALSE(venture::gfx::promote_relaxed_magnitudes(plain, out));
-  CHECK_FALSE(venture::gfx::promote_relaxed_magnitudes(std::vector<std::uint32_t>{1, 2, 3}, out));
+  CHECK_FALSE(venture::gfx::promote_relaxed_precision(plain, out));
+  CHECK_FALSE(venture::gfx::promote_relaxed_precision(std::vector<std::uint32_t>{1, 2, 3}, out));
+}
+TEST_CASE("gfx a failed shader compile or program link the game reads back is logged with its info log") {
+  // Unreal quits on a failed bound shader state without writing the reason
+  // anywhere Venture sees (Espire 1 on Linux), so the status query logs it.
+  if (!have_angle()) return;
+  EglSession egl;
+  const auto previous_log = log::file();
+  const auto log_path = std::filesystem::temp_directory_path() / "venture-gles-build-failure.log";
+  std::filesystem::remove(log_path);
+  log::set_file(paths::utf8(log_path));
+  const char* vs = "#version 300 es\nout vec4 v;void main(){v=vec4(1);gl_Position=vec4(0);}";
+  const char* fs = "#version 300 es\nprecision mediump float;flat in ivec4 v;out vec4 c;void main(){c=vec4(v);}";
+  const char* broken = "#version 300 es\nvoid main(){undeclared_name=1;}";
+  GLuint shaders[3];
+  const char* sources[]{vs, fs, broken};
+  GLint compiled[3]{};
+  for (int i = 0; i < 3; ++i) {
+    shaders[i] = static_cast<GLuint>(call("glCreateShader", i == 1 ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER));
+    call("glShaderSource", shaders[i], 1, &sources[i], 0);
+    call("glCompileShader", shaders[i]);
+    call("glGetShaderiv", shaders[i], GL_COMPILE_STATUS, &compiled[i]);
+  }
+  CHECK(compiled[0]);
+  CHECK(compiled[1]);
+  CHECK_FALSE(compiled[2]);
+  // The varying's type differs between the stages, which fails the link.
+  const auto program = static_cast<GLuint>(call("glCreateProgram"));
+  call("glAttachShader", program, shaders[0]);
+  call("glAttachShader", program, shaders[1]);
+  call("glLinkProgram", program);
+  GLint linked = GL_TRUE;
+  call("glGetProgramiv", program, GL_LINK_STATUS, &linked);
+  CHECK_FALSE(linked);
+  log::flush();
+  log::set_file(previous_log);
+  const auto text = paths::read(log_path);
+  std::filesystem::remove(log_path);
+  CHECK(text.find(std::format("Shader compile {} failed: ", shaders[2])) != std::string::npos);
+  CHECK(text.find("undeclared_name") != std::string::npos);
+  CHECK(text.find(std::format("Program link {} failed: ", program)) != std::string::npos);
+  call("glDeleteProgram", program);
+  for (auto shader : shaders) call("glDeleteShader", shader);
 }
 TEST_CASE("gfx mediump shader math keeps the range Quest games rely on") {
   // UE4 materials fade by length() of a mediump world offset in centimetres.
@@ -2003,6 +2103,46 @@ TEST_CASE("gfx XR staging exports every GLES ring layer for Vulkan and hands it 
   CHECK(call("glGetError") == GL_NO_ERROR);
 }
 
+TEST_CASE("gfx GLES cube rings allocate and stage each face for Vulkan") {
+  // VrApi and OpenXR cube chains (Art Plunge's Gear VR OVRPlugin asks for a 1x1 sRGB cube): a cube map in GLES,
+  // staged as one exported image per face, +X to -Z, as the host copy reads a cube's layers.
+  if (!have_angle()) return;
+  EglSession egl;
+  REQUIRE(xr::install_angle_xr_images());
+  auto* provider = xr::xr_images();
+  xr::ImageDesc description{GL_RGBA8, VK_FORMAT_R8G8B8A8_UNORM, 4, 4, 1, 1, 1, 6};
+  GLuint texture{};
+  REQUIRE(provider->create_ring(description, {&texture, 1}) == XR_SUCCESS);
+  CHECK(provider->owns_texture(texture, description));
+  xr::StagedImage slot;
+  const std::array<std::uint32_t, 1> names{texture};
+  REQUIRE(provider->create_staging(description, names, {&slot, 1}) == XR_SUCCESS);
+  REQUIRE(slot.layers.size() == 6);
+  GLuint fbo{};
+  call("glGenFramebuffers", 1, &fbo);
+  call("glBindFramebuffer", GL_FRAMEBUFFER, fbo);
+  for (GLenum face = 0; face < 6; ++face) {
+    call("glFramebufferTexture2D", GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face,
+         texture, 0);
+    REQUIRE(call("glCheckFramebufferStatus", GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    call("glClearColor", float(face * 40) / 255.0f, 0.0f, 1.0f, 1.0f);
+    call("glClear", GL_COLOR_BUFFER_BIT);
+  }
+  call("glBindFramebuffer", GL_FRAMEBUFFER, 0);
+  call("glDeleteFramebuffers", 1, &fbo);
+  REQUIRE(provider->stage(texture, slot, description) == XR_SUCCESS);
+  for (std::uint32_t face = 0; face < 6; ++face) {
+    CAPTURE(face);
+    CopyTarget target(1);
+    auto bytes = target.read(nullptr, slot.layers[face], slot.layouts[face]);
+    CHECK(int(bytes[0]) == int(face * 40));
+    CHECK(int(bytes[2]) == 255);
+  }
+  provider->destroy_staging({&slot, 1});
+  provider->destroy_ring({&texture, 1});
+  CHECK(call("glGetError") == GL_NO_ERROR);
+}
+
 TEST_CASE("gfx guest sample limits match Quest's 4x MSAA") {
   if (!have_angle()) return;
   EglSession egl(3, false);
@@ -2125,6 +2265,46 @@ TEST_CASE("gfx guest no-error contexts follow KHR_no_error over validated ANGLE"
 }
 
 
+TEST_CASE("gfx shader repair puts the version line first and keeps line numbers") {
+  using venture::gfx::version_first_line;
+  CHECK(version_first_line("\n#version 300 es\nin vec4 p;\n") == "#version 300 es\n\nin vec4 p;\n");
+  CHECK(version_first_line(" \r\n\n  #version 310 es\r\nout int x;") == "#version 310 es\r\n\n\nout int x;");
+  CHECK(version_first_line("\n#version 300 es") == "#version 300 es\n");
+  for (const char* kept : {"#version 300 es\nin vec4 p;\n", "  #version 300 es\n", "\nprecision mediump float;\n",
+                           "\n// #version 300 es\n", ""})
+    CHECK(version_first_line(kept) == kept);
+}
+
+TEST_CASE("gfx shader repair accepts Adreno's late extensions and uniform locations") {
+  using venture::gfx::adreno_glsl_leniencies;
+  const std::string late = "#version 300 es\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#endif\n"
+                           "#extension GL_OES_EGL_image_external_essl3 : require\nuniform samplerExternalOES t;\n";
+  CHECK(adreno_glsl_leniencies(late, false) ==
+        "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\n#line 2\n"
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#endif\n\nuniform samplerExternalOES t;\n");
+  const std::string located = "#version 300 es\r\nlayout(location = 1) uniform vec4 attrs;\r\nout vec4 c;\r\n";
+  CHECK(adreno_glsl_leniencies(located, true) == "#version 310 es\r\nlayout(location = 1) uniform vec4 attrs;\r\nout vec4 c;\r\n");
+  CHECK(adreno_glsl_leniencies(located, false) == located);
+  // Untouched: extensions before code, conditional ones, in/out locations, no version line.
+  for (const char* kept : {"#version 300 es\n#extension GL_OES_EGL_image_external : enable\nprecision mediump float;\n",
+                           "#version 300 es\nprecision mediump float;\n#ifdef X\n#extension GL_EXT_a : enable\n#endif\n",
+                           "#version 300 es\nlayout (location = 0) out vec4 o;\n",
+                           "precision mediump float;\n#extension GL_EXT_a : enable\n", "#version 310 es\nlayout(location=0) uniform int u;"})
+    CHECK(adreno_glsl_leniencies(kept, true) == kept);
+}
+
+TEST_CASE("gfx shader repair gives fragment shaders a default float precision") {
+  using venture::gfx::default_float_precision;
+  CHECK(default_float_precision("\n    uniform sampler2D t;\n    void main() {}\n") ==
+        "\n    precision highp float; uniform sampler2D t;\n    void main() {}\n");
+  CHECK(default_float_precision("#version 300 es\n#extension GL_EXT_a : enable\n// c\r\n#ifdef X\nint x;\n#endif\nout vec4 o;\n") ==
+        "#version 300 es\n#extension GL_EXT_a : enable\n// c\r\n#ifdef X\nint x;\n#endif\nprecision highp float; out vec4 o;\n");
+  // Untouched: a precision statement anywhere, even conditional; no code.
+  for (const char* kept : {"#version 300 es\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#endif\nout vec4 o;\n",
+                           "out vec4 o;\n  precision mediump float;\n", "#version 300 es\n", ""})
+    CHECK(default_float_precision(kept) == kept);
+}
+
 TEST_CASE("gfx integer varying repair preserves stage interfaces") {
   using venture::gfx::flat_integer_varyings;
   const std::string source = "#version 310 es\nout highp uint eye;\nin highp uint attribute;\nout vec4 color;\n"
@@ -2196,5 +2376,246 @@ TEST_CASE("gfx integer varyings without flat compile, link and render through th
   CHECK(call("glGetError") == GL_NO_ERROR);
 }
 
+TEST_CASE("gfx varyings whose interpolation differs between stages link, and the fragment shader's qualifier decides") {
+  // Adreno and Mali link a flat vertex output to a smooth fragment input and the reverse (Thumper's io_slice_index);
+  // the fragment shader's qualifier decides, as in desktop GL 4.3 and Vulkan.
+  if (!have_angle()) return;
+  EglSession egl;
+  const auto draw = [](const char* vertex_qualifier, const char* fragment_qualifier) {
+    const std::string vs = std::string("#version 300 es\n") + vertex_qualifier +
+                           " out highp float v;\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
+                           "gl_Position=vec4(p*2.-1.,0,1);v=gl_VertexID==2?1.:0.;}\n";
+    const std::string fs = std::string("#version 300 es\nprecision highp float;\n") + fragment_qualifier +
+                           " in highp float v;\nout vec4 color;\nvoid main(){color=vec4(v,0.,0.,1.);}\n";
+    const char* sources[]{vs.c_str(), fs.c_str()};
+    GLuint shaders[2];
+    const auto program = static_cast<GLuint>(call("glCreateProgram"));
+    for (int i = 0; i < 2; ++i) {
+      shaders[i] = static_cast<GLuint>(call("glCreateShader", i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER));
+      call("glShaderSource", shaders[i], 1, &sources[i], 0);
+      call("glCompileShader", shaders[i]);
+      GLint compiled{};
+      call("glGetShaderiv", shaders[i], GL_COMPILE_STATUS, &compiled);
+      REQUIRE(compiled);
+      call("glAttachShader", program, shaders[i]);
+    }
+    call("glLinkProgram", program);
+    GLint linked{};
+    call("glGetProgramiv", program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+      char log[512]{};
+      call("glGetProgramInfoLog", program, GLsizei(sizeof log), 0, log);
+      MESSAGE(vertex_qualifier, " -> ", fragment_qualifier, ": ", log);
+    }
+    REQUIRE(linked);
+    call("glUseProgram", program);
+    GLuint texture{}, fbo{};
+    call("glGenTextures", 1, &texture);
+    call("glBindTexture", GL_TEXTURE_2D, texture);
+    call("glTexStorage2D", GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
+    call("glGenFramebuffers", 1, &fbo);
+    call("glBindFramebuffer", GL_FRAMEBUFFER, fbo);
+    call("glFramebufferTexture2D", GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    REQUIRE(call("glCheckFramebufferStatus", GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    call("glViewport", 0, 0, 1, 1);
+    call("glDrawArrays", GL_TRIANGLES, 0, 3);
+    std::array<std::uint8_t, 4> pixel{};
+    call("glReadPixels", 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+    call("glDeleteFramebuffers", 1, &fbo);
+    call("glDeleteTextures", 1, &texture);
+    call("glDeleteProgram", program);
+    for (auto shader : shaders) call("glDeleteShader", shader);
+    CHECK(call("glGetError") == GL_NO_ERROR);
+    return int(pixel[0]);
+  };
+  // The pixel centre sees a quarter of the last (provoking) vertex's 1 when smooth, all of it when flat.
+  const int smooth = draw("smooth", "smooth");
+  CHECK(smooth > 40);
+  CHECK(smooth < 90);
+  CHECK(draw("flat", "flat") == 255);
+  CHECK(std::abs(draw("flat", "smooth") - smooth) <= 1);
+  CHECK(draw("smooth", "flat") == 255);
+  CHECK(draw("", "flat") == 255);
+}
+
 TEST_SUITE_END();
 
+
+TEST_CASE("Anisotropic filtering: the chosen level on any GPU, and only mipmapped linear samplers are raised") {
+  using namespace venture::gfx;
+  VkPhysicalDeviceProperties discrete{}, integrated{};
+  discrete.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+  discrete.limits.maxSamplerAnisotropy = 16;
+  integrated.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  integrated.limits.maxSamplerAnisotropy = 16;
+  VkPhysicalDeviceFeatures features{}, none{};
+  features.samplerAnisotropy = VK_TRUE;
+  // 16x unless off or another level (the launcher's default on every machine).
+  CHECK(parse_anisotropy("") == 16);
+  CHECK(parse_anisotropy("auto") == 16);
+  CHECK(parse_anisotropy("off") == 0);
+  CHECK(parse_anisotropy("4") == 4);
+  CHECK(parse_anisotropy("16") == 16);
+  CHECK(parse_anisotropy("32") == 16);
+  CHECK(anisotropy_level(16, discrete, features) == 16);
+  CHECK(anisotropy_level(16, integrated, features) == 16);
+  CHECK(anisotropy_level(2, integrated, features) == 2);
+  CHECK(anisotropy_level(0, discrete, features) == 0);
+  CHECK(anisotropy_level(16, discrete, none) == 0);
+  discrete.limits.maxSamplerAnisotropy = 8;
+  CHECK(anisotropy_level(16, discrete, features) == 8);
+
+  VkSamplerCreateInfo base{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  base.magFilter = base.minFilter = VK_FILTER_LINEAR;
+  base.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  base.maxLod = VK_LOD_CLAMP_NONE;
+  auto info = base;
+  CHECK(raise_anisotropy(info, 16));
+  CHECK(info.anisotropyEnable == VK_TRUE);
+  CHECK(info.maxAnisotropy == 16);
+  info = base;
+  info.anisotropyEnable = VK_TRUE;
+  info.maxAnisotropy = 2;
+  CHECK(raise_anisotropy(info, 16));
+  CHECK(info.maxAnisotropy == 16);
+  info.maxAnisotropy = 16;
+  CHECK_FALSE(raise_anisotropy(info, 8));  // the game asked for more
+  CHECK(info.maxAnisotropy == 16);
+  info = base;
+  CHECK_FALSE(raise_anisotropy(info, 0));
+  info.minFilter = VK_FILTER_NEAREST;
+  CHECK_FALSE(raise_anisotropy(info, 16));
+  info = base;
+  info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;  // The Climb 2's hands and menu text
+  CHECK_FALSE(raise_anisotropy(info, 16));
+  info = base;
+  info.compareEnable = VK_TRUE;  // a shadow map
+  CHECK_FALSE(raise_anisotropy(info, 16));
+  info = base;
+  info.maxLod = 0.25f;  // ANGLE's unmipmapped GL texture
+  CHECK_FALSE(raise_anisotropy(info, 16));
+  info = base;
+  info.unnormalizedCoordinates = VK_TRUE;
+  CHECK_FALSE(raise_anisotropy(info, 16));
+  VkSamplerReductionModeCreateInfo reduction{VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO};
+  reduction.reductionMode = VK_SAMPLER_REDUCTION_MODE_MAX;
+  info = base;
+  info.pNext = &reduction;
+  CHECK_FALSE(raise_anisotropy(info, 16));
+  reduction.reductionMode = VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE;
+  CHECK(raise_anisotropy(info, 16));
+}
+TEST_CASE("Foveation: full rate in the middle, half then quarter towards the edges, by level") {
+  using namespace venture::gfx::foveation;
+  CHECK(parse_mode("") == Mode::dynamic);
+  CHECK(parse_mode("dynamic") == Mode::dynamic);
+  CHECK(parse_mode("fixed") == Mode::fixed);
+  CHECK(parse_mode("off") == Mode::off);
+  // Venture's level whatever the game asks for: High following the gaze,
+  // Medium fixed.
+  CHECK(effective_level(Level::none, false) == Level::medium);
+  CHECK(effective_level(Level::low, false) == Level::medium);
+  CHECK(effective_level(Level::high, false) == Level::medium);
+  CHECK(effective_level(Level::low, true) == Level::high);
+  CHECK(effective_level(Level::medium, true) == Level::high);
+  // Each mode's strength: dynamic's while the gaze drives the pattern, fixed's otherwise.
+  CHECK(effective_level(Level::high, true, Level::high, Level::low) == Level::low);
+  CHECK(effective_level(Level::none, false, Level::low, Level::high) == Level::low);
+  CHECK(effective_level(Level::none, true, Level::low) == Level::high);
+  CHECK(parse_level("medium") == Level::medium);
+  CHECK(parse_level("auto") == Level::none);
+  CHECK(parse_level("") == Level::none);
+  const float d = 3.14159265f / 180;
+  const Fov fov{-52 * d, 42 * d, 43 * d, -50 * d};  // about a Quest 3 left eye
+  const Centre ahead{};
+  Pattern pattern{Level::medium, false, 0};
+  // Straight ahead is full rate, the far corner (66 degrees out) 4x2 at
+  // Medium; Low stops at 2x2 and High reaches 4x4 there.
+  const float cu = std::tan(52 * d) / (std::tan(52 * d) + std::tan(42 * d));
+  const float cv = std::tan(43 * d) / (std::tan(43 * d) + std::tan(50 * d));
+  CHECK(rate_at(pattern, fov, ahead, cu, cv) == Rate::full);
+  CHECK(rate_at(pattern, fov, ahead, 0, 1) == Rate::eighth_x);
+  CHECK(rate_at(Pattern{Level::low, false, 0}, fov, ahead, 0, 1) == Rate::quarter);
+  CHECK(rate_at(Pattern{Level::high, false, 0}, fov, ahead, 0, 1) == Rate::sixteenth);
+  // Eye-tracked goes coarser closer in: 52 degrees left of the gaze is 4x2
+  // (coarser across, the radial axis) at Medium, the corner 4x4.
+  CHECK(rate_at(Pattern{Level::medium, true, 0}, fov, ahead, 0, cv) == Rate::eighth_x);
+  CHECK(rate_at(Pattern{Level::medium, true, 0}, fov, ahead, 0, 1) == Rate::sixteenth);
+  // Half rate along the radial direction.
+  bool half_x = false, half_y = false;
+  for (float u = 0; u <= 1; u += 0.01f) half_x |= rate_at(pattern, fov, ahead, u, cv) == Rate::half_x;
+  for (float v = 0; v <= 1; v += 0.01f) half_y |= rate_at(pattern, fov, ahead, cu, v) == Rate::half_y;
+  CHECK(half_x);
+  CHECK(half_y);
+  CHECK(rate_at(Pattern{Level::none}, fov, ahead, 0, 1) == Rate::full);
+  // Higher levels shade fewer fragments; eye-tracked fewer than fixed.
+  auto fraction = [&](Level level, bool eye, Centre centre = {}) {
+    std::vector<std::uint8_t> rates(200 * 200);
+    fill_shading_rates(rates, 200, 200, 16, 16, 3200, 3200, Pattern{level, eye, 0}, fov, centre);
+    return shaded_fraction(rates);
+  };
+  const float low = fraction(Level::low, false), medium = fraction(Level::medium, false),
+              high = fraction(Level::high, false);
+  CHECK(low == doctest::Approx(0.85).epsilon(0.05));
+  CHECK(medium == doctest::Approx(0.67).epsilon(0.05));
+  CHECK(high == doctest::Approx(0.54).epsilon(0.05));
+  MESSAGE("fixed low/medium/high: " << low << " " << medium << " " << high << ", eye-tracked low/medium/high: "
+                                    << fraction(Level::low, true) << " " << fraction(Level::medium, true) << " "
+                                    << fraction(Level::high, true));
+  CHECK(fraction(Level::medium, true) < medium);
+  CHECK(fraction(Level::none, false) == 1);
+  // Eye-tracked: the full-rate region follows the gaze.
+  const Centre right{std::tan(30 * d), 0, -1};
+  pattern = {Level::medium, true, 0};
+  const float gaze_u = (std::tan(30 * d) + std::tan(52 * d)) / (std::tan(52 * d) + std::tan(42 * d));
+  CHECK(rate_at(pattern, fov, right, gaze_u, cv) == Rate::full);
+  CHECK(rate_at(pattern, fov, ahead, gaze_u, cv) != Rate::full);
+  // A vertical offset moves the fixed pattern up.
+  CHECK(rate_at(Pattern{Level::high, false, 0}, fov, ahead, cu, 0.02f) != Rate::full);
+  CHECK(rate_at(Pattern{Level::high, false, 30}, fov, ahead, cu, 0.02f) == Rate::full);
+  // Encodings: KHR (log2 w << 2 | log2 h) and density map R8G8.
+  CHECK(shading_rate_value(Rate::full) == 0);
+  CHECK(shading_rate_value(Rate::half_x) == 4);
+  CHECK(shading_rate_value(Rate::half_y) == 1);
+  CHECK(shading_rate_value(Rate::quarter) == 5);
+  std::uint8_t x = 0, y = 0;
+  density_value(Rate::quarter, x, y);
+  CHECK((x == 127 && y == 127));
+  density_value(Rate::half_y, x, y);
+  CHECK((x == 255 && y == 127));
+  std::vector<std::uint8_t> densities(8 * 8 * 2);
+  fill_densities(densities, 8, 8, Pattern{Level::high, false, 0}, fov, ahead);
+  CHECK(densities[0] == 63);  // top-left corner at High: 4 pixels across
+  density_value(Rate::eighth_x, x, y);
+  CHECK((x == 63 && y == 127));
+  CHECK(shading_rate_value(Rate::eighth_x) == 9);
+  CHECK(shading_rate_value(Rate::eighth_y) == 6);
+  CHECK(shading_rate_value(Rate::sixteenth) == 10);
+  // Overlapping views keep the finer size on each axis: 2x1 and 1x2 give 1x1.
+  CHECK(finer_rate(shading_rate_value(Rate::half_x), shading_rate_value(Rate::half_y)) == 0);
+  CHECK(finer_rate(shading_rate_value(Rate::eighth_x), shading_rate_value(Rate::sixteenth)) == 9);
+}
+TEST_CASE("Foveation: an eye-tracked map refills fast enough to follow the gaze every frame") {
+  using namespace venture::gfx::foveation;
+  const float d = 3.14159265f / 180;
+  const Fov fov{-52 * d, 42 * d, 43 * d, -50 * d};
+  // RateField answers as rate_at does.
+  const Centre gaze{std::tan(10 * d), std::tan(-5 * d), -1};
+  const Pattern pattern{Level::high, true, 0};
+  const RateField field(pattern, fov, gaze);
+  for (float u = 0; u <= 1; u += 0.05f)
+    for (float v = 0; v <= 1; v += 0.05f) CHECK(field.at(u, v) == rate_at(pattern, fov, gaze, u, v));
+  // Two 2800x2856 eyes in 16-pixel texels: a frame's refill on a gaze move.
+  const std::uint32_t w = (2800 + 15) / 16, h = (2856 + 15) / 16;
+  std::vector<std::uint8_t> rates(std::size_t(w) * h);
+  constexpr int kFrames = 50;
+  const auto began = std::chrono::steady_clock::now();
+  for (int frame = 0; frame < kFrames; ++frame) {
+    const Centre moving{std::tan(float(frame % 20) * d), 0, -1};
+    for (int eye = 0; eye < 2; ++eye) fill_shading_rates(rates, w, h, 16, 16, 2800, 2856, pattern, fov, moving);
+  }
+  const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count() / kFrames;
+  MESSAGE("gaze refill of two eyes: " << ms << " ms");
+  CHECK(ms < 2.0);  // well under a frame even on a loaded machine
+}

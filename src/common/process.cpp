@@ -21,6 +21,24 @@ std::wstring quote_windows_arg(std::wstring_view arg) {
   result += L'\"';
   return result;
 }
+std::string url_for_log(std::string_view url) {
+  const auto query = url.find_first_of("?#");
+  std::string out(url.substr(0, query));
+  if (query == url.npos || url[query] == '#') return out;
+  auto rest = url.substr(query + 1);
+  rest = rest.substr(0, rest.find('#'));
+  out += '?';
+  bool first = true;
+  while (!rest.empty()) {
+    auto pair = rest.substr(0, rest.find('&'));
+    rest = pair.size() < rest.size() ? rest.substr(pair.size() + 1) : std::string_view();
+    const auto eq = pair.find('=');
+    out += std::format("{}{}=<{}>", first ? "" : "&", pair.substr(0, eq),
+                       eq == pair.npos ? 0 : pair.size() - eq - 1);
+    first = false;
+  }
+  return out;
+}
 std::string tail_log(const fs::path &file, size_t limit) {
   std::ifstream in(file, std::ios::binary | std::ios::ate);
   if (!in)
@@ -36,6 +54,14 @@ std::string tail_log(const fs::path &file, size_t limit) {
       text.erase(0, line + 1);
   }
   return text;
+}
+std::string runtime_failure_tail(const fs::path &log, const fs::path &console) {
+  // Shutdown can flush repeated thread snapshots after the fatal error
+  // (24 KiB in #236). Use the debug report's window only on failure.
+  auto tail = tail_log(log, 4 << 20);
+  // A runtime that failed before opening its log still wrote stderr.
+  if (tail.empty()) return tail_log(console);
+  return tail;
 }
 std::string hotspot_fatal_summary(std::string_view report) {
   constexpr std::string_view banner = "# A fatal error has been detected by the Java Runtime Environment:";

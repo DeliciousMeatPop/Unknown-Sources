@@ -16,10 +16,11 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 
-!include MUI2.nsh
+!include WinMessages.nsh
 !include LogicLib.nsh
 !include WinVer.nsh
 !include x64.nsh
+!include FileFunc.nsh
 
 ; APP is the name people see (shortcuts, Apps & features, dialogs). The
 ; registry keys, install folder and data folder keep the upstream Venture
@@ -29,10 +30,6 @@ SetCompressorDictSize 64
 !define LEGACY_APP "Venture"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Venture"
 !define APP_KEY "Software\Venture"
-; Microsoft Edge WebView2 Runtime (Evergreen) client id, used only to tell
-; the user that Meta sign-in needs it. Nothing is downloaded or installed.
-!define WEBVIEW2_CLIENT "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-!define WEBVIEW2_URL "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
 Name "${APP}"
 OutFile "${OUTFILE}"
@@ -51,26 +48,13 @@ VIAddVersionKey "FileDescription" "${APP} installer"
 VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 VIAddVersionKey "Comments" "A fork of Venture by Villagers654"
 
-!ifdef ICON
-  !define MUI_ICON "${ICON}"
-  !define MUI_UNICON "${ICON}"
+!ifndef ICON
+  ; Generated from src/launcher/assets/venture.svg by venture-make-icon.
+  !define ICON "venture.ico"
 !endif
-!define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\venture.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
-; The finish page's second checkbox creates an optional desktop shortcut.
-!define MUI_FINISHPAGE_SHOWREADME ""
-!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "Create a desktop shortcut"
-!define MUI_FINISHPAGE_SHOWREADME_FUNCTION DesktopShortcut
-
-!insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_DIRECTORY
-!insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_PAGE_FINISH
-!insertmacro MUI_UNPAGE_CONFIRM
-!insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "English"
+Icon "${ICON}"
+UninstallIcon "${ICON}"
+!include "setup.nsh"
 
 ; Remove what a previous installation listed in uninstall.lst: files, then
 ; (non-recursively) directories, so nothing the installer did not place there
@@ -142,12 +126,171 @@ VIAddVersionKey "Comments" "A fork of Venture by Villagers654"
 !insertmacro REMOVE_LISTED ""
 !insertmacro REMOVE_LISTED "un."
 
+; 1 when Venture started this installer to update itself (/S /UPDATE): it waits
+; for Venture to quit, then starts the new version.
+Var Update
+Var Removal
+
 Function .onInit
   SetRegView 64
+  Call LoadComponents
+  StrCpy $Update 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Update 1
+  ${EndIf}
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}
     MessageBox MB_ICONSTOP|MB_OK "${APP} needs 64-bit Windows 10 or 11." /SD IDOK
     Abort
+  ${EndIf}
+  ; This release's file list, for finding files of the folder still in use.
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\release.lst" "${UNINSTALL_LIST}"
+FunctionEnd
+
+; Pushes 1 when this account can write the folder $INSTDIR (or create it),
+; else 0. Nothing is left behind: a test file in an existing folder, or a test
+; folder in the nearest existing parent of one still to be created.
+Function Writable
+  Push $0
+  Push $1
+  StrCpy $0 $INSTDIR
+  StrCpy $1 0
+  ${DoUntil} ${FileExists} "$0\*.*"
+    ${If} ${FileExists} "$0"
+      ; A file, or a folder this account cannot even list.
+      StrCpy $1 blocked
+      ${Break}
+    ${EndIf}
+    ${GetParent} $0 $0
+    ${If} $0 == ""
+      ${Break}
+    ${EndIf}
+  ${Loop}
+  ${If} $1 == blocked
+  ${OrIf} $0 == ""
+    ; Not a folder that can be written, or a missing drive.
+    StrCpy $1 0
+  ${ElseIf} $0 == $INSTDIR
+    ClearErrors
+    FileOpen $1 "$0\venture-write-test.tmp" w
+    ${If} ${Errors}
+      StrCpy $1 0
+    ${Else}
+      FileClose $1
+      Delete "$0\venture-write-test.tmp"
+      StrCpy $1 1
+    ${EndIf}
+  ${Else}
+    ClearErrors
+    CreateDirectory "$0\venture-write-test.tmp"
+    ${If} ${FileExists} "$0\venture-write-test.tmp\*.*"
+      RMDir "$0\venture-write-test.tmp"
+      StrCpy $1 1
+    ${EndIf}
+  ${EndIf}
+  Exch $1
+  Exch
+  Pop $0
+FunctionEnd
+
+; Pushes the release files in $INSTDIR that cannot be opened for writing,
+; comma separated, or "" when none is. A running venture.exe,
+; venture-runtime.exe (the game) or venture-java.exe locks its executable and
+; the libraries it loaded; overwriting those fails with "Error opening file
+; for writing". Opening a file to write without writing changes nothing.
+Function InUseFiles
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  StrCpy $R0 ""
+  StrCpy $R4 0
+  ClearErrors
+  FileOpen $R1 "$PLUGINSDIR\release.lst" r
+  ${IfNot} ${Errors}
+    ${Do}
+      ClearErrors
+      FileRead $R1 $R2
+      ${If} ${Errors}
+        ${Break}
+      ${EndIf}
+      ${Do}
+        StrCpy $R3 $R2 1 -1
+        ${If} $R3 == "$\r"
+        ${OrIf} $R3 == "$\n"
+          StrCpy $R2 $R2 -1
+        ${Else}
+          ${Break}
+        ${EndIf}
+      ${Loop}
+      StrCpy $R3 $R2 1 -1
+      ${If} $R2 == ""
+      ${OrIf} $R3 == "\"
+        ${Continue}
+      ${EndIf}
+      ${IfNot} ${FileExists} "$INSTDIR\$R2"
+        ${Continue}
+      ${EndIf}
+      ClearErrors
+      FileOpen $R3 "$INSTDIR\$R2" a
+      ${If} ${Errors}
+        IntOp $R4 $R4 + 1
+        ${If} $R4 <= 8
+          ${If} $R0 != ""
+            StrCpy $R0 "$R0, "
+          ${EndIf}
+          StrCpy $R0 "$R0$R2"
+        ${ElseIf} $R4 == 9
+          StrCpy $R0 "$R0, ..."
+        ${EndIf}
+      ${Else}
+        FileClose $R3
+      ${EndIf}
+    ${Loop}
+    FileClose $R1
+  ${EndIf}
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Exch $R0
+FunctionEnd
+
+; Sets $0 to "ok" when $INSTDIR can be installed to, else "cancel" after
+; telling the user why: a folder this account cannot write (Program Files
+; needs administrator rights, which this installer never asks for), or files
+; there still in use, which the user can close and retry.
+Function CheckInstallDir
+  Call Writable
+  Pop $0
+  ${If} $0 != 1
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Choose a writable folder. This account cannot write to $INSTDIR." /SD IDOK
+    StrCpy $0 cancel
+    Return
+  ${EndIf}
+  ${Do}
+    Call InUseFiles
+    Pop $0
+    ${If} $0 == ""
+      StrCpy $0 ok
+      Return
+    ${EndIf}
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "Close Venture and its games, then retry.$\r$\n$\r$\nIn use: $0" /SD IDCANCEL IDRETRY retry
+    StrCpy $0 cancel
+    Return
+  retry:
+  ${Loop}
+FunctionEnd
+
+Function DirectoryLeave
+  Call CheckInstallDir
+  ${If} $0 != ok
+    Abort  ; stays on the folder page
   ${EndIf}
 FunctionEnd
 
@@ -155,26 +298,32 @@ Function un.onInit
   SetRegView 64
 FunctionEnd
 
-Function DesktopShortcut
-  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\venture.exe"
-FunctionEnd
-
-Function WebView2Notice
-  ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2_CLIENT}" "pv"
-  ${If} $0 == ""
-  ${OrIf} $0 == "0.0.0.0"
-    ReadRegStr $0 HKCU "Software\Microsoft\EdgeUpdate\Clients\${WEBVIEW2_CLIENT}" "pv"
-  ${EndIf}
-  ${If} $0 == ""
-  ${OrIf} $0 == "0.0.0.0"
-    MessageBox MB_ICONINFORMATION|MB_YESNO "Sign in with Meta needs the Microsoft Edge WebView2 Runtime, which this PC does not have yet. Everything else in ${APP} works without it.$\r$\n$\r$\nOpen Microsoft's download page now?" /SD IDNO IDNO done
-    ExecShell "open" "${WEBVIEW2_URL}"
-  done:
-  ${EndIf}
-FunctionEnd
-
 Section "${APP}" SecMain
   SectionIn RO
+  DetailPrint "Installing Venture..."
+  SetDetailsPrint listonly
+  ; An update from Venture: the launcher that started it quits right after.
+  ; Up to 60 s for its files to be free.
+  ${If} $Update == 1
+    StrCpy $1 0
+    ${Do}
+      Call InUseFiles
+      Pop $0
+      ${If} $0 == ""
+      ${OrIf} $1 >= 120
+        ${Break}
+      ${EndIf}
+      Sleep 500
+      IntOp $1 $1 + 1
+    ${Loop}
+  ${EndIf}
+  ; Again for silent installs, which skip the folder page, and for anything
+  ; started since.
+  Call CheckInstallDir
+  ${If} $0 != ok
+    DetailPrint "Installation cancelled: $INSTDIR cannot be written or is in use."
+    Abort
+  ${EndIf}
   ; Upgrade in place: first remove exactly the files the previous version
   ; installed, so files dropped from the release do not linger.
   ${If} ${FileExists} "$INSTDIR\uninstall.lst"
@@ -183,9 +332,15 @@ Section "${APP}" SecMain
     Call RemoveListed
   ${EndIf}
   SetOverwrite on
-  !include "${INSTALL_FILES}"
   SetOutPath "$INSTDIR"
-  File "/oname=uninstall.lst" "${UNINSTALL_LIST}"
+  ClearErrors
+  FileOpen $Removal "$INSTDIR\uninstall.lst" w
+  ${If} ${Errors}
+    Abort "Could not create the uninstall list."
+  ${EndIf}
+  !include "${INSTALL_FILES}"
+  FileClose $Removal
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ; Shortcuts from releases named Venture: replace them with the new name.
@@ -194,7 +349,24 @@ Section "${APP}" SecMain
     Delete "$DESKTOP\${LEGACY_APP}.lnk"
     CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\venture.exe"
   ${EndIf}
+  ${If} $OfflineImports == 1
+    ClearErrors
+    ExecWait '"$INSTDIR\venture.exe" --setup-offline-imports' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+      Abort "Could not save online preferences. Please check your settings before launching ${APP}."
+    ${EndIf}
+  ${EndIf}
+
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\venture.exe"
+  ${If} $CreateDesktop == ${BST_CHECKED}
+    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\venture.exe"
+  ${ElseIfNot} ${Silent}
+    ReadRegStr $0 HKCU "${APP_KEY}" "InstallLocation"
+    ${If} $0 == $INSTDIR
+      Delete "$DESKTOP\${APP}.lnk"
+    ${EndIf}
+  ${EndIf}
   WriteRegStr HKCU "${APP_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
@@ -205,11 +377,32 @@ Section "${APP}" SecMain
   WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/DeliciousMeatPop/Unknown-Sources"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" ${SIZE_KB}
-  Call WebView2Notice
+  Call SelectedSize
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" $0
+  WriteRegDWORD HKCU "${APP_KEY}" "EyeScale" $EyeScale
+  WriteRegDWORD HKCU "${APP_KEY}" "SteamArt" $SteamArt
+  WriteRegDWORD HKCU "${APP_KEY}" "Angle" $Angle
+!ifdef LAYOUTLIB_MB
+  WriteRegDWORD HKCU "${APP_KEY}" "Layoutlib" $Layoutlib
+  ${If} $Layoutlib == 1
+    SetDetailsPrint both
+    DetailPrint "Installing Layoutlib..."
+    ClearErrors
+    ExecWait '"$INSTDIR\venture.exe" --install-layoutlib "$EXEDIR\Venture-layoutlib-windows64.zip"' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+      MessageBox MB_ICONEXCLAMATION|MB_OK "Layoutlib installation failed. Open a 2D app to retry." /SD IDOK
+    ${EndIf}
+  ${EndIf}
+!endif
+  ${If} $Update == 1
+    Exec '"$INSTDIR\venture.exe"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
+  DetailPrint "Uninstalling Venture..."
+  SetDetailsPrint listonly
   Push "$INSTDIR\uninstall.lst"
   Call un.RemoveListed
   Delete "$INSTDIR\uninstall.lst"

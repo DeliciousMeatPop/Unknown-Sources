@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "audio_test_support.h"
+#include "core/address_space.h"
 #include "core/thread.h"
 #include "core/wait.h"
 #include "hle/opensles/abi.h"
@@ -534,7 +535,8 @@ TEST_CASE("audio: AAudio channel masks and attribution follow AOSP builder rules
   setup();
   auto b = builder();
   aa("AAudioStreamBuilder_setPackageName", {b, 0});
-  aa("AAudioStreamBuilder_setAttributionTag", {b, 0});
+  CHECK(aa("AAudioStreamBuilder_setAttributionTag", {b, 0}) == 0);
+  CHECK(aa("AAudioStreamBuilder_setAllowedCapturePolicy", {b, 1}) == 0);
   aa("AAudioStreamBuilder_setChannelMask", {b, 1});  // AAUDIO_CHANNEL_MONO
   auto s = open(b);
   CHECK(aa("AAudioStream_getChannelCount", {s}) == 1);
@@ -579,6 +581,29 @@ TEST_CASE("audio: a lost microphone fails capture with DISCONNECTED, not a hang 
   auto reopened = open(builder(true, 2, 48000));
   CHECK(aa("AAudioStream_requestStart", {reopened}) == 0);
   CHECK(aa("AAudioStream_close", {reopened}) == 0);
+}
+TEST_CASE("audio: Unreal can destroy the OpenSL engine before its voice recorder (Espire 2)") {
+  setup();
+  SlSession session;
+  GuestAddr recorder = 0;
+  sl::IoLocator device{3, 1, 0xffffffffu, 0, 0};
+  sl::QueueLocator locator{0x800007bd, 2};
+  sl::Pcm pcm{2, 1, 16000 * 1000, 16, 16, 4, 2};
+  sl::Data source{h2g(&device), 0}, sink{h2g(&locator), h2g(&pcm)};
+  REQUIRE(call(table<sl::EngineTable>(session.engine_itf).CreateAudioRecorder,
+               {session.engine_itf, h2g(&recorder), h2g(&source), h2g(&sink), 0, 0, 0}) == 0);
+  realize(recorder);
+  auto record = get(recorder, "SL_IID_RECORD");
+  call(table<sl::ObjectTable>(session.engine).Destroy, {session.engine});
+  session.engine = 0;
+  auto readable = [](GuestAddr p) {
+    return AddressSpace::get().is_guest_accessible(p, sizeof(GuestAddr), false);
+  };
+  CHECK_FALSE(readable(record));
+  // Shutdown loads the recorder's vtable *after* Destroy(engine) returns.
+  REQUIRE(readable(recorder));
+  call(table<sl::ObjectTable>(recorder).Destroy, {recorder});
+  CHECK_FALSE(readable(recorder));
 }
 TEST_CASE("audio: an OpenSL recorder keeps recording across a lost microphone (issue 89)") {
   setup();
@@ -651,8 +676,13 @@ TEST_CASE("audio: playback and recording use the headset endpoint the XR runtime
     std::lock_guard lock(answers);
     return direction == audio::Direction::input ? input : output;
   });
+  // The Microphone setting chooses the headset's microphone too.
+  backend.set_microphone("headset");
   struct Reset {
-    ~Reset() { audio::Backend::get().set_headset_endpoints({}, nullptr); }
+    ~Reset() {
+      audio::Backend::get().set_headset_endpoints({}, nullptr);
+      audio::Backend::get().set_microphone({});
+    }
   } reset;
   std::atomic<int> count{0};
   auto cb = add_callback([&](std::span<const std::uint64_t> args) {
@@ -677,6 +707,12 @@ TEST_CASE("audio: playback and recording use the headset endpoint the XR runtime
   CHECK(backend.route(audio::Direction::output).device == "NULL Playback Device");
   CHECK(backend.route(audio::Direction::input).device == "NULL Capture Device");
   CHECK(backend.route(audio::Direction::output).named == "NULL Playback Device");
+  // The default setting records from the system default while the output stays on the headset.
+  backend.set_microphone("default");
+  CHECK(on(audio::Direction::input, false));
+  CHECK(backend.route(audio::Direction::output).headset);
+  backend.set_microphone("headset");
+  CHECK(on(audio::Direction::input, true));
   // An endpoint that is not active: the system default, and the stream plays on.
   answer("{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}", "NULL Capture Device");
   CHECK(on(audio::Direction::output, false));
