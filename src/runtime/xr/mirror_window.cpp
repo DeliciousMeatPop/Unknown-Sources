@@ -590,7 +590,7 @@ int Window::run() {
   MirrorConfig config{};
   message.read(config);
   std::string title(message.data.begin() + std::min(message.data.size(), sizeof config), message.data.end());
-  if (title.empty()) title = "Venture";
+  if (title.empty()) title = "Unknown Sources";
   if (!open(config, title) || !create_device(config.device_uuid)) return 3;
   SDL_ShowWindow(window_);
   int got = 0;

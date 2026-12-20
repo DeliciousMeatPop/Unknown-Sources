@@ -20,8 +20,8 @@ msgstr "Приложения Android и архивы"
 
 #. File type filter in the system's file picker for controls files (.json).
 #: src/launcher/app.cpp:677
-msgid "Controls (Venture or SteamVR)"
-msgstr "Управление (Venture или SteamVR)"
+msgid "Controls (Unknown Sources or SteamVR)"
+msgstr "Управление (Unknown Sources или SteamVR)"
 
 #: src/launcher/app.cpp:716
 #, python-brace-format
@@ -52,12 +52,12 @@ msgstr "Запрошенный пакет не установлен."
 #. {0} is the download's size in megabytes.
 #: src/launcher/app.cpp:1078
 #, python-brace-format
-msgid "This game needs Venture's Android 2D support, a one-time {0} MB download. Play it once from Venture to download it."
-msgstr "Этой игре нужна поддержка Android 2D от Venture: разовая загрузка {0} МБ. Запустите игру один раз из Venture, чтобы скачать ее."
+msgid "This game needs Unknown Sources' Android 2D support, a one-time {0} MB download. Play it once from Unknown Sources to download it."
+msgstr "Этой игре нужна поддержка Android 2D от Unknown Sources: разовая загрузка {0} МБ. Запустите игру один раз из Unknown Sources, чтобы скачать ее."
 
 #: src/launcher/app.cpp:1275
-msgid "Venture could not start. Check graphics drivers and access to the application data folder."
-msgstr "Venture не удалось запустить. Проверьте графические драйверы и доступ к папке данных приложения."
+msgid "Unknown Sources could not start. Check graphics drivers and access to the application data folder."
+msgstr "Unknown Sources не удалось запустить. Проверьте графические драйверы и доступ к папке данных приложения."
 
 #. The whole --help text. Keep commands, options and the words in capitals (GAME, ACCOUNT, FOLDER...) in English and keep the descriptions in one column; lines are best under 80 characters.
 #: src/launcher/cli.cpp:43
@@ -272,8 +272,8 @@ msgid "Some saves are busy; migration will retry on the next start."
 msgstr "Некоторые сохранения заняты; перенос повторится при следующем запуске."
 
 #: src/launcher/core.cpp:143
-msgid "Account and saves migrated. Older Venture builds will show signed out."
-msgstr "Аккаунт и сохранения перенесены. В старых версиях Venture вход будет сброшен."
+msgid "Account and saves migrated. Older Unknown Sources builds will show signed out."
+msgstr "Аккаунт и сохранения перенесены. В старых версиях Unknown Sources вход будет сброшен."
 
 #: src/launcher/core.cpp:258
 msgid "Close this game before uninstalling it."
@@ -486,11 +486,11 @@ msgstr[2] "{0} файлов, которые шлем не дал скопиро�
 
 #: src/launcher/core.cpp:1746
 #, python-brace-format
-msgid "Removed {0} file from the headset that Venture's copy doesn't have."
+msgid "Removed {0} file from the headset that Unknown Sources' copy doesn't have."
 msgid_plural "Removed {0} files from the headset that Venture's copy doesn't have."
-msgstr[0] "Со шлема удален {0} файл, которого нет в копии Venture."
-msgstr[1] "Со шлема удалено {0} файла, которых нет в копии Venture."
-msgstr[2] "Со шлема удалено {0} файлов, которых нет в копии Venture."
+msgstr[0] "Со шлема удален {0} файл, которого нет в копии Unknown Sources."
+msgstr[1] "Со шлема удалено {0} файла, которых нет в копии Unknown Sources."
+msgstr[2] "Со шлема удалено {0} файлов, которых нет в копии Unknown Sources."
 
 #: src/launcher/core.cpp:1749
 msgid "The headset's previous saves are kept in a backup."
@@ -571,8 +571,8 @@ msgid "Another version of this game is running. Quit it first."
 msgstr "Другая версия этой игры запущена. Сначала закройте ее."
 
 #: src/launcher/core.cpp:2012
-msgid "This game is already running in another Venture launcher."
-msgstr "Эта игра уже запущена в другом лаунчере Venture."
+msgid "This game is already running in another Unknown Sources launcher."
+msgstr "Эта игра уже запущена в другом лаунчере Unknown Sources."
 
 #: src/launcher/core.cpp:2024
 msgid "Preparing application credentials..."
@@ -599,8 +599,8 @@ msgid "Wait for this game's downloads to finish, then play again."
 msgstr "Дождитесь окончания загрузок этой игры и запустите ее снова."
 
 #: src/launcher/core.cpp:2477
-msgid "Steam started Venture and would close it before the games were added. Quit Steam (or switch to Desktop Mode), then start Venture from the desktop."
-msgstr "Steam запустил Venture и закрыл бы его до добавления игр. Закройте Steam (или перейдите в режим рабочего стола), затем запустите Venture с рабочего стола."
+msgid "Steam started Unknown Sources and would close it before the games were added. Quit Steam (or switch to Desktop Mode), then start Unknown Sources from the desktop."
+msgstr "Steam запустил Unknown Sources и закрыл бы его до добавления игр. Закройте Steam (или перейдите в режим рабочего стола), затем запустите Unknown Sources с рабочего стола."
 
 #: src/launcher/core.cpp:2496
 msgid "Verifying your Quest account..."
@@ -650,8 +650,8 @@ msgstr "По данным Meta, аккаунт, в который выполне
 
 #. Why a game closed, on its card in the library.
 #: src/launcher/core.cpp:2705
-msgid "It requires Meta device attestation, which only a real Quest headset can provide, so it cannot run in Venture."
-msgstr "Ей нужна аттестация устройства Meta, которую может дать только настоящий шлем Quest, поэтому в Venture она не запустится."
+msgid "It requires Meta device attestation, which only a real Quest headset can provide, so it cannot run in Unknown Sources."
+msgstr "Ей нужна аттестация устройства Meta, которую может дать только настоящий шлем Quest, поэтому в Unknown Sources она не запустится."
 
 #. Why a game closed, on its card in the library; {0} is the game's own message, as it wrote it.
 #: src/launcher/core.cpp:2711
@@ -1036,7 +1036,7 @@ msgstr "ЭКСПЕРИМЕНТАЛЬНАЯ"
 #. Tooltip on the titlebar's EXPERIMENTAL tag. {0} is the version, such as 0.3.0-alpha.2.
 #: src/launcher/ui/views.cpp:765
 #, python-brace-format
-msgid "Experimental build {0}. Pre-releases bring new features first and may have bugs. Settings > Updates chooses which releases Venture offers."
+msgid "Experimental build {0}. Pre-releases bring new features first and may have bugs. Settings > Updates chooses which releases Unknown Sources offers."
 msgstr "Экспериментальная сборка {0}. В предварительных версиях новые функции появляются первыми, но возможны ошибки. Какие версии предлагать, выбирается в Настройки > Обновления."
 
 #. Sidebar pages.
@@ -2547,8 +2547,8 @@ msgid "1. Open this link in any browser and sign in to Meta."
 msgstr "1. Откройте эту ссылку в любом браузере и войдите в Meta."
 
 #: src/launcher/ui/views.cpp:4328
-msgid "Open this link in any browser and sign in to Meta. When it asks, let it open Venture."
-msgstr "Откройте эту ссылку в любом браузере и войдите в Meta. Когда браузер спросит, разрешите открыть Venture."
+msgid "Open this link in any browser and sign in to Meta. When it asks, let it open Unknown Sources."
+msgstr "Откройте эту ссылку в любом браузере и войдите в Meta. Когда браузер спросит, разрешите открыть Unknown Sources."
 
 #: src/launcher/ui/views.cpp:4330
 #: src/launcher/ui/views.cpp:4348
@@ -2600,8 +2600,8 @@ msgid "Sign out"
 msgstr "Выйти"
 
 #: src/launcher/ui/views.cpp:4417
-msgid "Remove from Venture"
-msgstr "Удалить из Venture"
+msgid "Remove from Unknown Sources"
+msgstr "Удалить из Unknown Sources"
 
 #: src/launcher/ui/views.cpp:4425
 msgid "Reconnect"
@@ -2807,8 +2807,8 @@ msgid "To headset"
 msgstr "На шлем"
 
 #: src/launcher/ui/views.cpp:4825
-msgid "Replaces the game's saves in Venture; the current ones are kept in a backup."
-msgstr "Заменяет сохранения игры в Venture; текущие остаются в резервной копии."
+msgid "Replaces the game's saves in Unknown Sources; the current ones are kept in a backup."
+msgstr "Заменяет сохранения игры в Unknown Sources; текущие остаются в резервной копии."
 
 #: src/launcher/ui/views.cpp:4839
 msgid "Replaces the game's saves on the headset and closes it there; the headset's current saves are kept in a backup on this computer."
@@ -3104,8 +3104,8 @@ msgstr "Сначала закройте игру, затем обновите."
 #. Title of the update dialog while the update downloads and installs; {0} is the new version.
 #: src/launcher/ui/views.cpp:5664
 #, python-brace-format
-msgid "Updating to Venture {0}"
-msgstr "Обновление до Venture {0}"
+msgid "Updating to Unknown Sources {0}"
+msgstr "Обновление до Unknown Sources {0}"
 
 #. Message of the update dialog while the update downloads and installs.
 #: src/launcher/ui/views.cpp:5666
@@ -3157,8 +3157,8 @@ msgstr "Экспериментальная предварительная вер
 #. Title of the update dialog; {0} is the new version.
 #: src/launcher/ui/views.cpp:5702
 #, python-brace-format
-msgid "Venture {0} is available"
-msgstr "Доступна Venture {0}"
+msgid "Unknown Sources {0} is available"
+msgstr "Доступна Unknown Sources {0}"
 
 #: src/launcher/ui/views.cpp:5711
 msgid "Not now"
@@ -3319,8 +3319,8 @@ msgstr "Управление не импортировано"
 #. notice after a SteamVR binding file was read; {0} controller, {1} bindings taken, {2} left out.
 #: src/launcher/ui/views.cpp:6607
 #, python-brace-format
-msgid "Imported SteamVR bindings for {0}: {1} used, {2} Venture can't use"
-msgstr "Импортированы привязки SteamVR для {0}: использовано {1}, не подходит для Venture {2}"
+msgid "Imported SteamVR bindings for {0}: {1} used, {2} Unknown Sources can't use"
+msgstr "Импортированы привязки SteamVR для {0}: использовано {1}, не подходит для Unknown Sources {2}"
 
 #: src/launcher/ui/views.cpp:6609
 #, python-brace-format
@@ -3810,8 +3810,8 @@ msgstr "Скачанное обновление не совпало с конт�
 
 #: src/launcher/updater.cpp:269
 #: src/launcher/updater.cpp:292
-msgid "The update names a file outside Venture's folder."
-msgstr "Обновление указывает файл вне папки Venture."
+msgid "The update names a file outside Unknown Sources' folder."
+msgstr "Обновление указывает файл вне папки Unknown Sources."
 
 #: src/launcher/updater.cpp:295
 #, python-brace-format
@@ -3825,12 +3825,12 @@ msgstr "Не удалось записать {0}. Диск заполнен?"
 
 #: src/launcher/updater.cpp:307
 #: src/launcher/updater.cpp:311
-msgid "The update is not a Venture release."
-msgstr "Это не выпуск Venture."
+msgid "The update is not a Unknown Sources release."
+msgstr "Это не выпуск Unknown Sources."
 
 #: src/launcher/updater.cpp:411
-msgid "This copy of Venture updates from the release page."
-msgstr "Эта копия Venture обновляется со страницы выпуска."
+msgid "This copy of Unknown Sources updates from the release page."
+msgstr "Эта копия Unknown Sources обновляется со страницы выпуска."
 
 #: src/launcher/updater.cpp:413
 msgid "Could not find this AppImage."

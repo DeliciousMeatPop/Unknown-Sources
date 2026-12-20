@@ -113,12 +113,12 @@ Imported import_file(std::string_view text, std::string_view fallback) {
   if (const auto controllers = j.find("controllers"); j.contains("ventureControls") && controllers != j.end()) {
     out.config = decode(controllers->dump());
     std::erase_if(out.config, [](const auto& entry) { return !find_profile(entry.first); });
-    if (out.config.empty()) out.error = "no controller Venture knows";
+    if (out.config.empty()) out.error = "no controller Unknown Sources knows";
     return out;
   }
   const auto bindings = j.find("bindings");
   if (bindings == j.end() || !bindings->is_object()) {
-    out.error = "not a Venture or SteamVR controls file";
+    out.error = "not a Unknown Sources or SteamVR controls file";
     return out;
   }
   out.steamvr = true;
@@ -132,7 +132,7 @@ Imported import_file(std::string_view text, std::string_view fallback) {
   const std::string profile_path = profile_for(type, fallback);
   const Profile* p = find_profile(profile_path);
   if (!p) {
-    out.error = "no controller Venture knows";
+    out.error = "no controller Unknown Sources knows";
     return out;
   }
   Choice choice;

@@ -141,7 +141,7 @@ Core::Core(Options options)
         warning_ =
             i18n::tr("Some saves are busy; migration will retry on the next start.");
       if (migration == meta::Migration::migrated)
-        notice_ = i18n::tr("Account and saves migrated. Older Venture builds will "
+        notice_ = i18n::tr("Account and saves migrated. Older Unknown Sources builds will "
                            "show signed out.");
     }
     if (session_)
@@ -2513,8 +2513,8 @@ void Core::restart_steam() {
         std::error_code ec;
         fs::remove(file, ec);
         throw std::runtime_error(
-            i18n::tr("Steam started Venture and would close it before the games were added. Quit Steam (or switch to "
-                     "Desktop Mode), then start Venture from the desktop."));
+            i18n::tr("Steam started Unknown Sources and would close it before the games were added. Quit Steam (or switch to "
+                     "Desktop Mode), then start Unknown Sources from the desktop."));
       }
       log::info("steam", "A helper adds the games once Steam closes, then starts Steam again.");
       steam_handed_off_ = true;

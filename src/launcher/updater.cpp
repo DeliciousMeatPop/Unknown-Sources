@@ -266,14 +266,14 @@ std::vector<std::string> release_files(const fs::path &layout) {
     for (auto it = entries.begin(); it != entries.end(); ++it) files.push_back(it.key());
   } else if (entries.is_array()) {
     for (const auto &f : entries) {
-      if (!f.is_string()) throw std::runtime_error(i18n::tr("The update is not a Venture release."));
+      if (!f.is_string()) throw std::runtime_error(i18n::tr("The update is not a Unknown Sources release."));
       files.push_back(f.get<std::string>());
     }
   }
   for (const auto &f : files) {
     const auto relative = paths::from_utf8(f);
     if (f.empty() || relative.has_root_path() || !paths::within(layout, layout / relative))
-      throw std::runtime_error(i18n::tr("The update names a file outside Venture's folder."));
+      throw std::runtime_error(i18n::tr("The update names a file outside Unknown Sources' folder."));
   }
   return files;
 }
@@ -296,7 +296,7 @@ void extract_release(const fs::path &archive_file, const fs::path &staged) {
     if (slash == std::string::npos) continue;
     const auto path = staged / paths::from_utf8(entry.name.substr(slash + 1));
     if (!paths::within(staged, path))
-      throw std::runtime_error(i18n::tr("The update names a file outside Venture's folder."));
+      throw std::runtime_error(i18n::tr("The update names a file outside Unknown Sources' folder."));
     fs::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error(i18n::trf("Could not write {0}.", paths::utf8(path)));
@@ -311,11 +311,11 @@ void extract_release(const fs::path &archive_file, const fs::path &staged) {
   if (run_tool("/usr/bin/env", {"tar", "-xzf", paths::utf8(archive_file), "-C", paths::utf8(staged), "--strip-components=1"},
                [](std::string_view) {}, &error) != 0) {
     log::warn("launcher", "tar could not unpack the update: {}", error);
-    throw std::runtime_error(i18n::tr("The update is not a Venture release."));
+    throw std::runtime_error(i18n::tr("The update is not a Unknown Sources release."));
   }
 #endif
   if (!fs::is_regular_file(staged / "release-files.json", ec) || !fs::is_regular_file(staged / kLauncher, ec))
-    throw std::runtime_error(i18n::tr("The update is not a Venture release."));
+    throw std::runtime_error(i18n::tr("The update is not a Unknown Sources release."));
 }
 std::string process_id() {
 #ifdef _WIN32
@@ -330,7 +330,7 @@ void swap_folder(const fs::path &staged, const fs::path &root, std::string_view 
   const auto incoming = release_files(staged);
   // An executable in the archive is insufficient: only listed files are moved.
   if (std::ranges::find(incoming, launcher) == incoming.end())
-    throw std::runtime_error(i18n::tr("The update is not a Venture release."));
+    throw std::runtime_error(i18n::tr("The update is not a Unknown Sources release."));
   std::vector<std::string> outgoing;
   try {
     outgoing = release_files(root);
@@ -357,7 +357,7 @@ void swap_folder(const fs::path &staged, const fs::path &root, std::string_view 
     for (const auto &name : names) {
       const auto from = staged / paths::from_utf8(name), to = root / paths::from_utf8(name);
       if (!paths::within(root, to))
-        throw std::runtime_error(i18n::tr("The update names a file outside Venture's folder."));
+        throw std::runtime_error(i18n::tr("The update names a file outside Unknown Sources' folder."));
       std::error_code ec;
       fs::create_directories(to.parent_path());
       if (fs::exists(to, ec)) {

@@ -104,7 +104,7 @@ struct Shared {
   std::vector<std::uint8_t> pixels;  // RGBA, premultiplied, row 0 at the top
   int width = 0, height = 0;
   std::uint64_t generation = 0;
-  std::string title = "Venture";
+  std::string title = "Unknown Sources";
   // closed: the person closed the window (the app is ending); no_window: it
   // could not open, and the panel goes on in the headset only.
   bool started = false, closed = false, no_window = false;

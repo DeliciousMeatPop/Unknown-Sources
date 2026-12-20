@@ -1673,7 +1673,7 @@ fs::path write_debug_report(const DebugReport &request) {
       out += freezes->cause + "\n";
       steps.push_back(freezes->advice);
     } else if (run->unfinished) {
-      out += "Venture recorded no exit. The game may still be running or may have stalled during startup or play.\n";
+      out += "Unknown Sources recorded no exit. The game may still be running or may have stalled during startup or play.\n";
     } else {
       out += "The last run did not fail. If the problem happened in an earlier run, start the game again, "
              "reproduce it, then send a new report.\n";
@@ -1703,7 +1703,7 @@ fs::path write_debug_report(const DebugReport &request) {
     // Vulkan game): name it and where its files are.
     const auto name = layer->name.empty() ? paths::utf8(layer->library.filename()) : layer->name;
     out += std::format("The game crashed inside the OpenXR layer {}, which another program installed on this PC "
-                       "({}). OpenXR layers load into every VR game, and Venture cannot fix a crash inside one.\n",
+                       "({}). OpenXR layers load into every VR game, and Unknown Sources cannot fix a crash inside one.\n",
                        name, paths::utf8(layer->manifest));
     steps.push_back(std::format("Update or uninstall the program that installed the layer (its files are in {}), "
                                 "then start the game again.",

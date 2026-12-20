@@ -170,7 +170,7 @@ FunctionEnd
 
 Function BrowseFolder
   Pop $0
-  nsDialogs::SelectFolderDialog "Choose a folder for Venture" "$INSTDIR"
+  nsDialogs::SelectFolderDialog "Choose a folder for ${APP}" "$INSTDIR"
   Pop $0
   ${If} $0 != error
   ${AndIf} $0 != ""
@@ -193,14 +193,14 @@ Function ReadyPage
   ShowWindow $Control ${SW_HIDE}
   GetDlgItem $Control $HWNDPARENT 3
   ShowWindow $Control ${SW_HIDE}
-  ${NSD_CreateLabel} 0 0 100% 24 "Venture is ready"
+  ${NSD_CreateLabel} 0 0 100% 24 "${APP} is ready"
   Pop $Control
   VentureUI::Style /NOUNLOAD $Control ${SUCCESS} 72
   ${NSD_CreateButton} 0 0 100% 24 "&Close"
   Pop $Control
   ${NSD_OnClick} $Control CloseSetup
   VentureUI::Style /NOUNLOAD $Control ${SECONDARY} 242
-  ${NSD_CreateButton} 0 0 100% 24 "&Launch Venture"
+  ${NSD_CreateButton} 0 0 100% 24 "&Launch ${APP}"
   Pop $Control
   ${NSD_OnClick} $Control LaunchVenture
   VentureUI::Style /NOUNLOAD $Control ${PRIMARY} 242
@@ -220,7 +220,7 @@ Function LaunchVenture
 FunctionEnd
 
 Function un.RemovePage
-  !insertmacro Header "Uninstall Venture?" "&Uninstall" 102
+  !insertmacro Header "Uninstall ${APP}?" "&Uninstall" 102
   ${NSD_CreateLabel} 0 0 100% 24 "Games, saves and settings will be kept."
   Pop $Control
   VentureUI::Style /NOUNLOAD $Control ${NOTE} 158

@@ -38,7 +38,7 @@ bool supported_locked(XrInstance instance) {
   }
   XrActionSetCreateInfo si{XR_TYPE_ACTION_SET_CREATE_INFO};
   std::strcpy(si.actionSetName, "venture_eye_gaze");
-  std::strcpy(si.localizedActionSetName, "Venture eye gaze");
+  std::strcpy(si.localizedActionSetName, "Unknown Sources eye gaze");
   if (XR_FAILED(::xrCreateActionSet(instance, &si, &set))) return false;
   XrActionCreateInfo ai{XR_TYPE_ACTION_CREATE_INFO};
   std::strcpy(ai.actionName, "gaze");

@@ -345,7 +345,7 @@ Manifest parse_manifest(std::string_view text) {
   else if (loader.empty() || loader == "questloader")
     m.loader = Loader::questloader;
   else
-    throw std::runtime_error("It is for the mod loader " + string_field(j, "modloader") + ", which Venture does not know.");
+    throw std::runtime_error("It is for the mod loader " + string_field(j, "modloader") + ", which Unknown Sources does not know.");
   m.mod_files = strings(j, "modFiles");
   m.late_mod_files = strings(j, "lateModFiles");
   m.library_files = strings(j, "libraryFiles");
@@ -708,7 +708,7 @@ Item add_item(const fs::path &mods, const fs::path &file) {
   const auto ext = extension_of(file), name = paths::utf8(file.filename());
   if (!takes_item(mods, file)) throw std::runtime_error("No installed mod takes ." + ext + " files.");
   if (!paths::safe_name(name) || name.starts_with(".") || !safe_id(ext))
-    throw std::runtime_error(name + " has a name Venture cannot store.");
+    throw std::runtime_error(name + " has a name Unknown Sources cannot store.");
   const auto folder = items_root(mods) / paths::from_utf8(ext);
   fs::create_directories(folder);
   const auto target = folder / paths::from_utf8(name);

@@ -674,7 +674,7 @@ void App::choose_controls_file(bool save, const std::string &game) {
   };
   static SDL_DialogFileFilter filters[] = {{nullptr, "json"}};
   // i18n: File type filter in the system's file picker for controls files (.json).
-  filters[0].name = i18n::tr("Controls (Venture or SteamVR)");
+  filters[0].name = i18n::tr("Controls (Unknown Sources or SteamVR)");
   auto *pick = new std::pair<App *, ControlsFilePick>{this, {save, game, {}}};
   if (save)
     SDL_ShowSaveFileDialog(picked, pick, window_, filters, 1, nullptr);
@@ -1107,8 +1107,8 @@ int App::run() {
           // component is downloaded when the game is first played from Venture.
           if (const auto size = android_2d_download(direct_app_)) {
             // i18n: {0} is the download's size in megabytes.
-            error(i18n::trf("This game needs Venture's Android 2D support, a one-time {0} MB download. Play it "
-                            "once from Venture to download it.", (*size + (1 << 20) - 1) >> 20));
+            error(i18n::trf("This game needs Unknown Sources' Android 2D support, a one-time {0} MB download. Play it "
+                            "once from Unknown Sources to download it.", (*size + (1 << 20) - 1) >> 20));
             smoke_exit_ = 1;
           } else
           try { launch_game(direct_app_, play_key(direct_app_), {}); }

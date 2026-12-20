@@ -21,8 +21,8 @@ msgstr "Applications Android et archives"
 
 #. File type filter in the system's file picker for controls files (.json).
 #: src/launcher/app.cpp:583
-msgid "Controls (Venture or SteamVR)"
-msgstr "Commandes (Venture ou SteamVR)"
+msgid "Controls (Unknown Sources or SteamVR)"
+msgstr "Commandes (Unknown Sources ou SteamVR)"
 
 #: src/launcher/app.cpp:622
 #, python-brace-format
@@ -49,12 +49,12 @@ msgstr "Le jeu demandé n'est pas installé."
 #. {0} is the download's size in megabytes.
 #: src/launcher/app.cpp:806
 #, python-brace-format
-msgid "This game needs Venture's Android 2D support, a one-time {0} MB download. Play it once from Venture to download it."
-msgstr "Ce jeu a besoin de la prise en charge Android 2D de Venture, un téléchargement unique de {0} Mo. Lancez-le une fois depuis Venture pour la télécharger."
+msgid "This game needs Unknown Sources' Android 2D support, a one-time {0} MB download. Play it once from Unknown Sources to download it."
+msgstr "Ce jeu a besoin de la prise en charge Android 2D de Unknown Sources, un téléchargement unique de {0} Mo. Lancez-le une fois depuis Unknown Sources pour la télécharger."
 
 #: src/launcher/app.cpp:988
-msgid "Venture could not start. Check graphics drivers and access to the application data folder."
-msgstr "Venture n'a pas pu démarrer. Vérifiez les pilotes graphiques et l'accès au dossier de données de l'application."
+msgid "Unknown Sources could not start. Check graphics drivers and access to the application data folder."
+msgstr "Unknown Sources n'a pas pu démarrer. Vérifiez les pilotes graphiques et l'accès au dossier de données de l'application."
 
 #. The whole --help text. Keep commands, options and the words in capitals (GAME, ACCOUNT, FOLDER...) in English and keep the descriptions in one column; lines are best under 80 characters.
 #: src/launcher/cli.cpp:43
@@ -192,8 +192,8 @@ msgid "Some saves are busy; migration will retry on the next start."
 msgstr "Certaines sauvegardes sont occupées ; la migration sera retentée au prochain démarrage."
 
 #: src/launcher/core.cpp:140
-msgid "Account and saves migrated. Older Venture builds will show signed out."
-msgstr "Compte et sauvegardes migrés. Les anciennes versions de Venture afficheront le compte comme déconnecté."
+msgid "Account and saves migrated. Older Unknown Sources builds will show signed out."
+msgstr "Compte et sauvegardes migrés. Les anciennes versions de Unknown Sources afficheront le compte comme déconnecté."
 
 #: src/launcher/core.cpp:252
 msgid "Close this game before uninstalling it."
@@ -413,10 +413,10 @@ msgstr[1] "{0} fichiers que le casque refusait de copier pour la sauvegarde n'on
 
 #: src/launcher/core.cpp:1676
 #, python-brace-format
-msgid "Removed {0} file from the headset that Venture's copy doesn't have."
+msgid "Removed {0} file from the headset that Unknown Sources' copy doesn't have."
 msgid_plural "Removed {0} files from the headset that Venture's copy doesn't have."
-msgstr[0] "{0} fichier absent de la copie de Venture a été supprimé du casque."
-msgstr[1] "{0} fichiers absents de la copie de Venture ont été supprimés du casque."
+msgstr[0] "{0} fichier absent de la copie de Unknown Sources a été supprimé du casque."
+msgstr[1] "{0} fichiers absents de la copie de Unknown Sources ont été supprimés du casque."
 
 #: src/launcher/core.cpp:1679
 msgid "The headset's previous saves are kept in a backup."
@@ -491,8 +491,8 @@ msgid "Another version of this game is running. Quit it first."
 msgstr "Une autre version de ce jeu est lancée. Quittez-la d'abord."
 
 #: src/launcher/core.cpp:1908
-msgid "This game is already running in another Venture launcher."
-msgstr "Ce jeu est déjà lancé dans un autre lanceur Venture."
+msgid "This game is already running in another Unknown Sources launcher."
+msgstr "Ce jeu est déjà lancé dans un autre lanceur Unknown Sources."
 
 #: src/launcher/core.cpp:1920
 msgid "Preparing application credentials..."
@@ -519,8 +519,8 @@ msgid "Wait for this game's downloads to finish, then play again."
 msgstr "Attendez la fin des téléchargements de ce jeu, puis relancez-le."
 
 #: src/launcher/core.cpp:2352
-msgid "Steam started Venture and would close it before the games were added. Quit Steam (or switch to Desktop Mode), then start Venture from the desktop."
-msgstr "Steam a lancé Venture et le fermerait avant l'ajout des jeux. Quittez Steam (ou passez en mode Bureau), puis lancez Venture depuis le bureau."
+msgid "Steam started Unknown Sources and would close it before the games were added. Quit Steam (or switch to Desktop Mode), then start Unknown Sources from the desktop."
+msgstr "Steam a lancé Unknown Sources et le fermerait avant l'ajout des jeux. Quittez Steam (ou passez en mode Bureau), puis lancez Unknown Sources depuis le bureau."
 
 #: src/launcher/core.cpp:2371
 msgid "Verifying your Quest account..."
@@ -573,8 +573,8 @@ msgstr "Selon Meta, le compte connecté ne le possède pas, et le jeu s'est ferm
 
 #. Why a game closed, on its card in the library.
 #: src/launcher/core.cpp:2600
-msgid "It requires Meta device attestation, which only a real Quest headset can provide, so it cannot run in Venture."
-msgstr "Il exige l'attestation d'appareil de Meta, que seul un vrai casque Quest peut fournir : il ne peut donc pas tourner dans Venture."
+msgid "It requires Meta device attestation, which only a real Quest headset can provide, so it cannot run in Unknown Sources."
+msgstr "Il exige l'attestation d'appareil de Meta, que seul un vrai casque Quest peut fournir : il ne peut donc pas tourner dans Unknown Sources."
 
 #. Why a game closed, on its card in the library; {0} is the game's own message, as it wrote it.
 #: src/launcher/core.cpp:2606
@@ -891,8 +891,8 @@ msgstr "EXPÉRIMENTAL"
 #. Tooltip on the sidebar's EXPERIMENTAL tag. {0} is the version, such as 0.3.0-alpha.2.
 #: src/launcher/ui/views.cpp:601
 #, python-brace-format
-msgid "Experimental build {0}. Pre-releases bring new features first and may have bugs. Settings > Updates chooses which releases Venture offers."
-msgstr "Version expérimentale {0}. Les préversions apportent les nouveautés en premier et peuvent contenir des bugs. Paramètres > Mises à jour choisit les versions que Venture propose."
+msgid "Experimental build {0}. Pre-releases bring new features first and may have bugs. Settings > Updates chooses which releases Unknown Sources offers."
+msgstr "Version expérimentale {0}. Les préversions apportent les nouveautés en premier et peuvent contenir des bugs. Paramètres > Mises à jour choisit les versions que Unknown Sources propose."
 
 #. Sidebar pages.
 #: src/launcher/ui/views.cpp:622
@@ -2166,8 +2166,8 @@ msgid "1. Open this link in any browser and sign in to Meta."
 msgstr "1. Ouvrez ce lien dans n'importe quel navigateur et connectez-vous à Meta."
 
 #: src/launcher/ui/views.cpp:3315
-msgid "Open this link in any browser and sign in to Meta. When it asks, let it open Venture."
-msgstr "Ouvrez ce lien dans n'importe quel navigateur et connectez-vous à Meta. Quand il le demande, laissez-le ouvrir Venture."
+msgid "Open this link in any browser and sign in to Meta. When it asks, let it open Unknown Sources."
+msgstr "Ouvrez ce lien dans n'importe quel navigateur et connectez-vous à Meta. Quand il le demande, laissez-le ouvrir Unknown Sources."
 
 #: src/launcher/ui/views.cpp:3317
 #: src/launcher/ui/views.cpp:3335
@@ -2219,8 +2219,8 @@ msgid "Sign out"
 msgstr "Se déconnecter"
 
 #: src/launcher/ui/views.cpp:3404
-msgid "Remove from Venture"
-msgstr "Retirer de Venture"
+msgid "Remove from Unknown Sources"
+msgstr "Retirer de Unknown Sources"
 
 #: src/launcher/ui/views.cpp:3412
 msgid "Reconnect"
@@ -2428,8 +2428,8 @@ msgid "To headset"
 msgstr "Vers le casque"
 
 #: src/launcher/ui/views.cpp:3806
-msgid "Replaces the game's saves in Venture; the current ones are kept in a backup."
-msgstr "Remplace les sauvegardes du jeu dans Venture ; les actuelles sont conservées dans une copie de secours."
+msgid "Replaces the game's saves in Unknown Sources; the current ones are kept in a backup."
+msgstr "Remplace les sauvegardes du jeu dans Unknown Sources ; les actuelles sont conservées dans une copie de secours."
 
 #: src/launcher/ui/views.cpp:3820
 msgid "Replaces the game's saves on the headset and closes it there; the headset's current saves are kept in a backup on this computer."
@@ -2754,8 +2754,8 @@ msgstr "Venture remplace cette AppImage et redémarre. Vos jeux et sauvegardes r
 #. Title of the update dialog; {0} is the new version.
 #: src/launcher/ui/views.cpp:4635
 #, python-brace-format
-msgid "Venture {0} is available"
-msgstr "Venture {0} est disponible"
+msgid "Unknown Sources {0} is available"
+msgstr "Unknown Sources {0} est disponible"
 
 #: src/launcher/ui/views.cpp:4644
 msgid "Not now"
@@ -2910,8 +2910,8 @@ msgstr "Commandes non importées"
 #. notice after a SteamVR binding file was read; {0} controller, {1} bindings taken, {2} left out.
 #: src/launcher/ui/views.cpp:5386
 #, python-brace-format
-msgid "Imported SteamVR bindings for {0}: {1} used, {2} Venture can't use"
-msgstr "Associations SteamVR importées pour {0} : {1} utilisées, {2} inutilisables par Venture"
+msgid "Imported SteamVR bindings for {0}: {1} used, {2} Unknown Sources can't use"
+msgstr "Associations SteamVR importées pour {0} : {1} utilisées, {2} inutilisables par Unknown Sources"
 
 #: src/launcher/ui/views.cpp:5388
 #, python-brace-format
@@ -3313,8 +3313,8 @@ msgid "The downloaded update did not match its checksum. Try again."
 msgstr "La mise à jour téléchargée ne correspond pas à sa somme de contrôle. Réessayez."
 
 #: src/launcher/updater.cpp:241
-msgid "This copy of Venture updates from the release page."
-msgstr "Cette copie de Venture se met à jour depuis la page de publication."
+msgid "This copy of Unknown Sources updates from the release page."
+msgstr "Cette copie de Unknown Sources se met à jour depuis la page de publication."
 
 #: src/launcher/updater.cpp:243
 msgid "Could not find this AppImage."
@@ -3420,8 +3420,8 @@ msgstr "Essai gratuit · {0} min restantes"
 msgid "Venture downloads and installs it, then restarts. Your games and saves stay."
 msgstr "Venture la télécharge, l'installe, puis redémarre. Vos jeux et sauvegardes restent."
 
-msgid "The update names a file outside Venture's folder."
-msgstr "La mise à jour désigne un fichier hors du dossier de Venture."
+msgid "The update names a file outside Unknown Sources' folder."
+msgstr "La mise à jour désigne un fichier hors du dossier de Unknown Sources."
 
 msgid "Could not write {0}."
 msgstr "Impossible d'écrire {0}."
@@ -3429,8 +3429,8 @@ msgstr "Impossible d'écrire {0}."
 msgid "Could not write {0}. Is the disk full?"
 msgstr "Impossible d'écrire {0}. Le disque est-il plein ?"
 
-msgid "The update is not a Venture release."
-msgstr "La mise à jour n'est pas une version de Venture."
+msgid "The update is not a Unknown Sources release."
+msgstr "La mise à jour n'est pas une version de Unknown Sources."
 
 msgid "Downloading… {0}%"
 msgstr "Téléchargement… {0} %"
@@ -3440,8 +3440,8 @@ msgstr "SteamVR est votre runtime OpenXR, et le bac à sable du Flatpak ne peut 
 msgid "Downloading…"
 msgstr "Téléchargement…"
 
-msgid "Updating to Venture {0}"
-msgstr "Mise à jour vers Venture {0}"
+msgid "Updating to Unknown Sources {0}"
+msgstr "Mise à jour vers Unknown Sources {0}"
 
 msgid "Venture restarts when the update is installed. Your games and saves stay."
 msgstr "Venture redémarre une fois la mise à jour installée. Vos jeux et sauvegardes restent."

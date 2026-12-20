@@ -117,7 +117,7 @@ constexpr Rule kRules[] = {
     // Venture recorded into the game's commands. Before the GPU reset rule:
     // Windows logs that reset (event 4101) for every device loss.
     {{"gpu fault verdict: the gpu stopped inside venture's"},
-     "The graphics device was lost while it ran Venture's own GPU work.", kSendReport, {},
+     "The graphics device was lost while it ran Unknown Sources' own GPU work.", kSendReport, {},
      {"gpu fault verdict: "}, {}, true},
     // The kernel's own reports of a GPU reset (amdgpu, i915/xe, NVIDIA Xid).
     {{"gpu reset", "ring timeout", "nvrm: xid", "gpu hang",

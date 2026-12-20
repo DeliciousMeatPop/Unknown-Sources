@@ -296,7 +296,7 @@ bool portal_open(const fs::path &p, int flags, bool (*open_fd)(int)) {
 // Android: games and logs live in the app's private storage, which no file
 // manager shows; links open in the device's browser.
 void open_folder(const fs::path &) {
-  throw std::runtime_error("This headset has no file manager that can show Venture's folders.");
+  throw std::runtime_error("This headset has no file manager that can show Unknown Sources' folders.");
 }
 void reveal_file(const fs::path &file) { open_folder(file.parent_path()); }
 void open_url(const std::string &url) {

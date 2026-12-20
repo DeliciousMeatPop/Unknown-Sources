@@ -667,7 +667,7 @@ static int hex_digit(char c) {
 // that is not there.
 std::string refusal(long status, bool meta) {
   if (status == 404 && !meta)
-    return "The server has no such file (HTTP 404). Update Venture, then try again.";
+    return "The server has no such file (HTTP 404). Update Unknown Sources, then try again.";
   if (status == 404)
     return "Meta won't send this game to this account (HTTP 404), as with apps that came with the headset. "
            "Get it from the Meta Horizon Store on this account, or download it with an account that owns it.";

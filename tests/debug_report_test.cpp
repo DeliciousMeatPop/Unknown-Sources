@@ -82,7 +82,7 @@ TEST_CASE("debug report: known causes, most specific first") {
   auto pass = diagnose(std::string(venture_verdict) + "E [vulkan-fault] Native Vulkan device lost on guest tid 7\n"
                        "Display 4101: Display driver amdkmdag stopped responding and has successfully recovered.\n");
   REQUIRE(pass);
-  CHECK(pass->cause.find("Venture's own GPU work") != std::string::npos);
+  CHECK(pass->cause.find("Unknown Sources' own GPU work") != std::string::npos);
   CHECK(pass->cause.find("The GPU stopped inside Venture's ASTC 8x8 texture decode of a 2048x2048 linear image") !=
         std::string::npos);
   CHECK(pass->advice.find("Send this report") != std::string::npos);
@@ -219,7 +219,7 @@ TEST_CASE("debug report: a failed run, its times, cause and next steps come firs
   file = write_debug_report({.data = data, .version = "9.9.9", .package = "com.example.game"});
   in.open(file, std::ios::binary);
   text.assign(std::istreambuf_iterator<char>(in), {});
-  CHECK(text.find("Venture recorded no exit.") != std::string::npos);
+  CHECK(text.find("Unknown Sources recorded no exit.") != std::string::npos);
   CHECK(text.find("The last run did not fail.") == std::string::npos);
   in.close();
 

@@ -280,7 +280,7 @@ Function CheckInstallDir
       StrCpy $0 ok
       Return
     ${EndIf}
-    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "Close Venture and its games, then retry.$\r$\n$\r$\nIn use: $0" /SD IDCANCEL IDRETRY retry
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "Close ${APP} and its games, then retry.$\r$\n$\r$\nIn use: $0" /SD IDCANCEL IDRETRY retry
     StrCpy $0 cancel
     Return
   retry:
@@ -300,7 +300,7 @@ FunctionEnd
 
 Section "${APP}" SecMain
   SectionIn RO
-  DetailPrint "Installing Venture..."
+  DetailPrint "Installing ${APP}..."
   SetDetailsPrint listonly
   ; An update from Venture: the launcher that started it quits right after.
   ; Up to 60 s for its files to be free.
@@ -401,7 +401,7 @@ Section "${APP}" SecMain
 SectionEnd
 
 Section "Uninstall"
-  DetailPrint "Uninstalling Venture..."
+  DetailPrint "Uninstalling ${APP}..."
   SetDetailsPrint listonly
   Push "$INSTDIR\uninstall.lst"
   Call un.RemoveListed

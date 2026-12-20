@@ -24,7 +24,7 @@ msgstr ""
 
 #. File type filter in the system's file picker for controls files (.json).
 #: src/launcher/app.cpp:677
-msgid "Controls (Venture or SteamVR)"
+msgid "Controls (Unknown Sources or SteamVR)"
 msgstr ""
 
 #: src/launcher/app.cpp:714
@@ -64,7 +64,7 @@ msgstr ""
 #. {0} is the download's size in megabytes.
 #: src/launcher/app.cpp:1110
 #, python-brace-format
-msgid "This game needs Venture's Android 2D support, a one-time {0} MB download. Play it once from Venture to download it."
+msgid "This game needs Unknown Sources' Android 2D support, a one-time {0} MB download. Play it once from Unknown Sources to download it."
 msgstr ""
 
 #: src/launcher/app.cpp:1168
@@ -232,7 +232,7 @@ msgid "Some saves are busy; migration will retry on the next start."
 msgstr ""
 
 #: src/launcher/core.cpp:144
-msgid "Account and saves migrated. Older Venture builds will show signed out."
+msgid "Account and saves migrated. Older Unknown Sources builds will show signed out."
 msgstr ""
 
 #: src/launcher/core.cpp:266
@@ -572,7 +572,7 @@ msgid "Wait for this game's downloads to finish, then play again."
 msgstr ""
 
 #: src/launcher/core.cpp:2516
-msgid "Steam started Venture and would close it before the games were added. Quit Steam (or switch to Desktop Mode), then start Venture from the desktop."
+msgid "Steam started Unknown Sources and would close it before the games were added. Quit Steam (or switch to Desktop Mode), then start Unknown Sources from the desktop."
 msgstr ""
 
 #: src/launcher/core.cpp:2535
@@ -3888,13 +3888,13 @@ msgstr ""
 #: src/launcher/updater.cpp:314
 #: src/launcher/updater.cpp:318
 #: src/launcher/updater.cpp:333
-msgid "The update is not a Venture release."
+msgid "The update is not a Unknown Sources release."
 msgstr ""
 
 #: src/launcher/updater.cpp:276
 #: src/launcher/updater.cpp:299
 #: src/launcher/updater.cpp:360
-msgid "The update names a file outside Venture's folder."
+msgid "The update names a file outside Unknown Sources' folder."
 msgstr ""
 
 #: src/launcher/updater.cpp:302

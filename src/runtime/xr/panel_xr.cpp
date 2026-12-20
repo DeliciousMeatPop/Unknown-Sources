@@ -375,7 +375,7 @@ bool Headset::create_input() {
   auto &h = host_xr();
   XrActionSetCreateInfo set{XR_TYPE_ACTION_SET_CREATE_INFO};
   std::strcpy(set.actionSetName, "venture_panel");
-  std::strcpy(set.localizedActionSetName, "Venture panel");
+  std::strcpy(set.localizedActionSetName, "Unknown Sources panel");
   if (XR_FAILED(::xrCreateActionSet(h.instance, &set, &set_))) return false;
   std::array<XrPath, 2> paths{};
   if (XR_FAILED(::xrStringToPath(h.instance, "/user/hand/left", &paths[0])) ||
