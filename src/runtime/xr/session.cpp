@@ -22,6 +22,7 @@
 #include "xr/xr_images.h"
 #include "xr/clock.h"
 #include "xr/reference_spaces.h"
+#include "xr/api_version.h"
 #include "xr/haptic_output.h"
 #include <algorithm>
 #include <string>
@@ -974,7 +975,11 @@ XrResult Session::end(const XrFrameEndInfo *info, std::shared_ptr<const void> ow
         }
     }
     vulkan::timing_end_frame(info->displayTime, guest_swap_interval, display_timing.rate());
-    if (frame_index == 1) { profile::mark("first_frame_submission"); startup_diagnostics::arm(); }
+    if (frame_index == 1) {
+      profile::mark("first_frame_submission");
+      startup_diagnostics::arm();
+      api_version::first_frame();
+    }
     startup_diagnostics::note_frame_submitted();
     if (profile::enabled) {
       for (std::uint32_t i = 0; i < info->layerCount; ++i)

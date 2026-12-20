@@ -7,6 +7,7 @@
 #include "xr/menu_chord.h"
 #include "xr/clock.h"
 #include "xr/reference_spaces.h"
+#include "xr/api_version.h"
 #include "xr/display_override.h"
 #include "xr/desktop_mirror.h"
 #include "common/first_frame_progress.h"
@@ -465,16 +466,22 @@ XrResult xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *out) {
   *out = XR_NULL_HANDLE;
   if (!info || info->type != XR_TYPE_INSTANCE_CREATE_INFO || info->createFlags)
     return XR_ERROR_VALIDATION_FAILURE;
+  const auto major = XR_VERSION_MAJOR(info->applicationInfo.apiVersion);
   const auto minor = XR_VERSION_MINOR(info->applicationInfo.apiVersion);
   // xrLocateSpaces has a 1.0-host fallback. LOCAL_FLOOR is the additional
-  // mandatory reference space in 1.1, so require its real host implementation.
-  if (XR_VERSION_MAJOR(info->applicationInfo.apiVersion) != 1 || minor > 1 ||
-      (minor == 1 && !host_xr().enabled_extensions.contains("XR_EXT_local_floor"))) {
-    log::error("xr", "Unsupported guest OpenXR version {}.{}.{}",
-               XR_VERSION_MAJOR(info->applicationInfo.apiVersion), minor,
+  // mandatory reference space in 1.1: a host without it gets the emulated floor
+  // space only for games that need 1.1 to start (xr/api_version.h); the others
+  // are refused and retry with 1.0, as they always have.
+  const bool host_floor = host_xr().enabled_extensions.contains("XR_EXT_local_floor");
+  if (major != 1 || minor > 1 || (minor == 1 && !host_floor && !venture::xr::api_version::emulate_1_1())) {
+    log::error("xr", "Unsupported guest OpenXR version {}.{}.{}", major, minor,
                XR_VERSION_PATCH(info->applicationInfo.apiVersion));
+    if (major == 1 && minor == 1) venture::xr::api_version::refused();
     return XR_ERROR_API_VERSION_UNSUPPORTED;
   }
+  if (minor == 1 && !host_floor)
+    log::info("xr", "Guest OpenXR {}.{}.{} on a host without XR_EXT_local_floor: the floor space is emulated", major,
+              minor, XR_VERSION_PATCH(info->applicationInfo.apiVersion));
   if (state().instance_live)
     return XR_ERROR_LIMIT_REACHED;
   if (info->enabledApiLayerCount)
@@ -906,6 +913,10 @@ XrResult xrCreateReferenceSpace(XrSession handle, const XrReferenceSpaceCreateIn
       native.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR;
     else
       native = emulated_local_floor(handle, native);
+  } else if (info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR &&
+             !host_xr().enabled_extensions.contains("XR_EXT_local_floor")) {
+    // Core in OpenXR 1.1: a 1.1 game let through on a host without it (xr/api_version.h).
+    native = emulated_local_floor(handle, native);
   }
   native = venture::xr::upright_reference_space(handle, native);
   auto result = ::xrCreateReferenceSpace(handle, &native, out);
