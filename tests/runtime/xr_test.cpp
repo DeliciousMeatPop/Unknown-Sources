@@ -25,6 +25,7 @@ using EGLenum = unsigned int;
 #include "xr/session.h"
 #include "xr/display_override.h"
 #include "xr/eye_scale.h"
+#include "xr/api_version.h"
 #include "xr/desktop_mirror.h"
 #include "common/library/display.h"
 #include "common/paths.h"
@@ -5653,4 +5654,60 @@ TEST_CASE("Frame hitches separate one stall from scattered misses per report win
   hitches.submitted(now += 5'000'000'000, period);
   CHECK(hitches.worst_ns == 0);
   CHECK(hitches.long_frames == 0);
+}
+
+TEST_CASE("OpenXR 1.1 on a host without a floor space: only games that need it, learned per game") {
+  namespace av = venture::xr::api_version;
+  using av::Mode;
+  const std::string game = "com.example.game";
+  SUBCASE("decisions") {
+    CHECK(av::parse_mode("") == Mode::automatic);
+    CHECK(av::parse_mode("on") == Mode::on);
+    CHECK(av::parse_mode("off") == Mode::off);
+    const venture::Json none = venture::Json::object();
+    CHECK_FALSE(av::allowed(none, game, Mode::automatic));
+    CHECK(av::allowed(none, game, Mode::on));
+    // A game refused 1.1 that still drew (it retried with 1.0) is left as it is.
+    CHECK(av::after_launch(none, game, Mode::automatic, true, true) == none);
+    CHECK(av::after_launch(none, game, Mode::automatic, false, false) == none);
+    // Refused and nothing drawn: marked, and its next launch gets 1.1.
+    const auto marked = av::after_launch(none, game, Mode::automatic, true, false);
+    CHECK(marked == venture::Json{{game, "pending"}});
+    CHECK(av::allowed(marked, game, Mode::automatic));
+    CHECK_FALSE(av::allowed(marked, "com.example.other", Mode::automatic));
+    CHECK_FALSE(av::allowed(marked, game, Mode::off));
+    // The mark written at the refusal is taken back when the game draws after all.
+    CHECK(av::after_launch(marked, game, Mode::automatic, true, true) == none);
+    // A learned game keeps it, and off and on learn nothing.
+    const venture::Json learned{{game, "allowed"}};
+    CHECK(av::after_launch(learned, game, Mode::automatic, false, false) == learned);
+    CHECK(av::after_launch(learned, game, Mode::automatic, true, true) == learned);
+    CHECK(av::after_launch(none, game, Mode::off, true, false) == none);
+    CHECK(av::after_launch(none, game, Mode::on, true, false) == none);
+  }
+  SUBCASE("launches") {
+    const auto file = av::file(venture::paths::data_dir());
+    std::error_code ec;
+    fs::remove(file, ec);
+    const auto marks = [&] { return fs::exists(file) ? venture::paths::read_json(file) : venture::Json::object(); };
+    // A game that retries with 1.0 and draws: never marked.
+    av::begin(game);
+    CHECK_FALSE(av::emulate_1_1());
+    av::refused();
+    av::first_frame();
+    CHECK_FALSE(marks().contains(game));
+    // A game that never draws without 1.1: marked at the refusal, so a stop or crash counts.
+    av::begin(game);
+    av::refused();
+    CHECK(marks()[game] == "pending");
+    // Its next launch gets 1.1, and keeps it.
+    av::begin(game);
+    CHECK(av::emulate_1_1());
+    CHECK(marks()[game] == "allowed");
+    av::first_frame();
+    CHECK(marks()[game] == "allowed");
+    av::begin("com.example.other");
+    CHECK_FALSE(av::emulate_1_1());
+    fs::remove(file, ec);
+  }
 }
