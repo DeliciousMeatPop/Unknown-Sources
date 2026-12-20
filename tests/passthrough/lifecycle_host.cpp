@@ -144,6 +144,12 @@ void mirror_capture(const XrGraphicsBindingVulkanKHR&, bool, const MirrorSource&
 XrResult time_to_monotonic(XrTime value, std::int64_t* out) { *out=value;return XR_SUCCESS; }
 XrResult clock_sample(XrTime* time, std::int64_t* monotonic) { *time = *monotonic = venture::monotonic_ns(); return XR_SUCCESS; }
 }
+// OpenXR 1.1 learning: the fixture asks OpenXR 1.0, so nothing is learned or let through.
+namespace xr::api_version {
+bool emulate_1_1() { return false; }
+void refused() {}
+void first_frame() {}
+}
 namespace hle::openxr { XrResult present_android_surfaces() { return XR_SUCCESS; } }
 }
 XrResult XRAPI_CALL xrPathToString(XrInstance, XrPath, std::uint32_t, std::uint32_t*, char*) { return XR_ERROR_PATH_INVALID; }

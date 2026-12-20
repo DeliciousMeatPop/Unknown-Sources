@@ -97,6 +97,6 @@ TEST_CASE("debug report: where games are the device's own apps, nothing about a 
     CHECK_MESSAGE(device.find(pc) == std::string::npos, pc);
   const auto pc = read(write_debug_report({.data = data, .version = "9.9.9"}));
   CHECK(pc.find("=== VR runtime ===") != std::string::npos);
-  CHECK(pc.find("No game has been started with this Venture yet.") != std::string::npos);
+  CHECK(pc.find("No game has been started with this copy of Unknown Sources yet.") != std::string::npos);
   fs::remove_all(data);
 }

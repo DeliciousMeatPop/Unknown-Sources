@@ -41,7 +41,7 @@ def check_metadata(root, names):
     $ErrorActionPreference = 'Stop'
     foreach ($path in (ConvertFrom-Json $env:VENTURE_SIGN_FILES)) {
         $info = (Get-Item -LiteralPath $path).VersionInfo
-        if ($info.ProductName -cne 'Venture' -or
+        if ($info.ProductName -cne 'Unknown Sources' -or
             $info.ProductVersion -cne $env:VENTURE_SIGN_VERSION -or
             $info.FileVersion -cne $env:VENTURE_SIGN_VERSION) {
             throw "Invalid signing metadata for $path ($($info.ProductName), $($info.ProductVersion), $($info.FileVersion))"

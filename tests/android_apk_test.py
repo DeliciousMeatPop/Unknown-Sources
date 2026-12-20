@@ -619,10 +619,15 @@ class BuildApkHelpers(unittest.TestCase):
         group = root.find('group')
         self.assertEqual(group.get(ANDROID + 'translateX'), '-28')
         self.assertEqual(group.get(ANDROID + 'translateY'), '-29')
-        paths = group.findall('path')
-        self.assertEqual(len(paths), 4)
-        self.assertEqual(paths[0].get(ANDROID + 'fillColor'), '#0A4FA3')
-        self.assertTrue(paths[0].get(ANDROID + 'pathData').startswith('M40 103'))
+        # The logo's own transform stays a group; its paths keep the group's fill or their own.
+        inner = group.find('group')
+        self.assertEqual(inner.get(ANDROID + 'scaleX'), '0.178571')
+        paths = inner.findall('path')
+        self.assertEqual(len(paths), 5)
+        self.assertEqual(paths[0].get(ANDROID + 'fillColor'), '#ffffff')
+        self.assertTrue(paths[0].get(ANDROID + 'pathData').startswith('M1076 571'))
+        self.assertEqual(paths[2].get(ANDROID + 'fillType'), 'evenOdd')
+        self.assertEqual(paths[4].get(ANDROID + 'fillColor'), '#00eafa')
 
 
 class CheckApk(unittest.TestCase):

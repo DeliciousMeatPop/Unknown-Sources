@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import xml.etree.ElementTree as ET
 import shutil
 import subprocess
 import sys
@@ -57,16 +58,52 @@ def version_code(version: str) -> int:
 
 
 def vector_drawable(svg: Path) -> str:
-    """An Android vector drawable of a flat SVG (viewBox plus filled paths)."""
-    text = svg.read_text(encoding="utf-8")
-    box = re.search(r'viewBox="([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+)"', text)
-    if not box:
+    """An Android vector drawable of an SVG made of filled paths.
+
+    Handles what the launcher logos use: a viewBox, <g> groups with a fill
+    and a translate(...)/scale(...) transform (kept as Android groups), and
+    paths with their own or an inherited fill, fill-rule="evenodd" included.
+    """
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ET.fromstring(svg.read_text(encoding="utf-8"))
+    box = (root.get("viewBox") or "").split()
+    if len(box) != 4:
         sys.exit(f"build_apk: {svg} has no viewBox")
-    x, y, w, h = box.groups()
-    paths = re.findall(r'<path d="([^"]+)" fill="(#[0-9A-Fa-f]{6})"\s*/>', text)
-    if not paths:
+    x, y, w, h = box
+    count = 0
+
+    def group_attrs(transform: str) -> str:
+        attrs = ""
+        for name, args in re.findall(r"(translate|scale)\(([^)]*)\)", transform):
+            nums = [float(n) for n in re.split(r"[\s,]+", args.strip()) if n]
+            if name == "translate":
+                tx, ty = nums[0], nums[1] if len(nums) > 1 else 0.0
+                attrs += f' android:translateX="{tx:g}" android:translateY="{ty:g}"'
+            else:
+                sx, sy = nums[0], nums[1] if len(nums) > 1 else nums[0]
+                attrs += f' android:scaleX="{sx:g}" android:scaleY="{sy:g}"'
+        return attrs
+
+    def walk(node, fill: str | None, indent: str) -> str:
+        nonlocal count
+        out = ""
+        for child in node:
+            tag = child.tag.removeprefix(ns)
+            own = child.get("fill", fill)
+            if tag == "g":
+                inner = walk(child, own, indent + "  ")
+                if inner:
+                    attrs = group_attrs(child.get("transform", ""))
+                    out += f"{indent}<group{attrs}>\n{inner}{indent}</group>\n" if attrs else inner
+            elif tag == "path" and own and re.fullmatch(r"#[0-9A-Fa-f]{6}", own):
+                kind = ' android:fillType="evenOdd"' if child.get("fill-rule") == "evenodd" else ""
+                out += f'{indent}<path android:pathData="{child.get("d")}" android:fillColor="{own}"{kind} />\n'
+                count += 1
+        return out
+
+    body = walk(root, root.get("fill"), "    ")
+    if not count:
         sys.exit(f"build_apk: {svg} has no filled paths")
-    body = "".join(f'    <path android:pathData="{d}" android:fillColor="{fill}" />\n' for d, fill in paths)
     return ('<?xml version="1.0" encoding="utf-8"?>\n'
             '<!-- Generated from the launcher logo by tools/android/build_apk.py. -->\n'
             '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
