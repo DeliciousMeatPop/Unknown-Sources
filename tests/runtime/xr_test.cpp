@@ -6588,8 +6588,8 @@ TEST_CASE("OpenXR 1.1 on a host without a floor space: only games that need it, 
   SUBCASE("launches") {
     const auto file = av::file(venture::paths::data_dir());
     std::error_code ec;
-    fs::remove(file, ec);
-    const auto marks = [&] { return fs::exists(file) ? venture::paths::read_json(file) : venture::Json::object(); };
+    std::filesystem::remove(file, ec);
+    const auto marks = [&] { return std::filesystem::exists(file) ? venture::paths::read_json(file) : venture::Json::object(); };
     // A game that retries with 1.0 and draws: never marked.
     av::begin(game);
     CHECK_FALSE(av::emulate_1_1());
@@ -6608,7 +6608,7 @@ TEST_CASE("OpenXR 1.1 on a host without a floor space: only games that need it, 
     CHECK(marks()[game] == "allowed");
     av::begin("com.example.other");
     CHECK_FALSE(av::emulate_1_1());
-    fs::remove(file, ec);
+    std::filesystem::remove(file, ec);
   }
 }
 TEST_CASE("Brief host focus dips stay hidden from the game; long ones and session ends reach it in order") {
