@@ -201,7 +201,7 @@ jobs:
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" assets/* --clobber -R "$GITHUB_REPOSITORY"
           else
-            flags=(--draft --verify-tag --generate-notes --title "Venture ${version}")
+            flags=(--draft --verify-tag --generate-notes --title "Unknown Sources ${version}")
             [[ "$version" == *-* ]] && flags+=(--prerelease)
             gh release create "$TAG" assets/* "${flags[@]}" -R "$GITHUB_REPOSITORY"
           fi
