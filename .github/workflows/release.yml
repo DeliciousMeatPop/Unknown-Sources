@@ -15,6 +15,10 @@ on:
         description: "Skip the check for newer upstream Venture changes"
         type: boolean
         default: false
+      arm64_tag:
+        description: "Only add Linux arm64 (Steam Frame) downloads to this existing release, e.g. v0.3.0.0 (run on main)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -90,7 +94,7 @@ jobs:
   # If main is protected, allow GitHub Actions to push to it, or this job fails before anything is built.
   bump:
     needs: [upstream-check, upstream-confirm]
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.arm64_tag == '' && github.ref == 'refs/heads/main' && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -148,7 +152,7 @@ jobs:
 
   windows:
     needs: [upstream-check, upstream-confirm, bump]
-    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
+    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') && inputs.arm64_tag == '' }}
     # The build reads earlier runs' artifacts (.github/actions/earlier-result).
     permissions:
       contents: read
@@ -160,7 +164,7 @@ jobs:
       ref: ${{ needs.bump.outputs.tag }}
   linux:
     needs: [upstream-check, upstream-confirm, bump]
-    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
+    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') && inputs.arm64_tag == '' }}
     # The build reads earlier runs' artifacts (.github/actions/earlier-result).
     permissions:
       contents: read
@@ -170,17 +174,32 @@ jobs:
       test: true
       package: true
       ref: ${{ needs.bump.outputs.tag }}
+  # The Steam Frame and other arm64 Linux devices run the launcher on the device itself, so they
+  # need their own downloads (Venture-<ver>-linux-aarch64.*). As upstream does, the packages
+  # are built without the test run; the arm64 Flatpak is left out below.
+  linux-arm64:
+    needs: [upstream-check, upstream-confirm, bump]
+    if: ${{ !cancelled() && github.repository == 'DeliciousMeatPop/Unknown-Sources' && needs.upstream-check.result == 'success' && (needs.upstream-confirm.result == 'success' || needs.upstream-confirm.result == 'skipped') && (needs.bump.result == 'success' || needs.bump.result == 'skipped') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/linux-arm64.yml
+    with:
+      test: false
+      package: true
+      ref: ${{ inputs.arm64_tag || needs.bump.outputs.tag }}
 
   publish:
-    needs: [bump, windows, linux]
+    needs: [bump, windows, linux, linux-arm64]
     # Stated explicitly: the optional upstream-confirm job above is skipped when upstream has nothing newer,
-    # and a skipped job anywhere in the chain would otherwise skip this one too.
-    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success' }}
+    # and a skipped job anywhere in the chain would otherwise skip this one too. An arm64-only run
+    # skips Windows and x64 Linux on purpose.
+    if: ${{ !cancelled() && needs.linux-arm64.result == 'success' && (inputs.arm64_tag != '' || (needs.windows.result == 'success' && needs.linux.result == 'success')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
-      TAG: ${{ needs.bump.outputs.tag || github.ref_name }}
+      TAG: ${{ inputs.arm64_tag || needs.bump.outputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Tag only
@@ -189,6 +208,10 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      # The arm64 Flatpak stays a build artifact of the run but is not released (upstream found it
+      # broken on the Steam Frame, its target, where the arm64 AppImage works).
+      - name: Leave out the arm64 Flatpak
+        run: rm -fv assets/*-linux-aarch64*.flatpak
       - name: Checksums
         working-directory: assets
         run: |
@@ -199,6 +222,11 @@ jobs:
         run: |
           version="${TAG#v}"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Adding to a release (an arm64-only run): keep the checksums of downloads this run does not replace.
+            if gh release download "$TAG" -p SHA256SUMS -O "$RUNNER_TEMP/old-sums" -R "$GITHUB_REPOSITORY" 2>/dev/null; then
+              awk 'NR==FNR { have[$2] = 1; next } !($2 in have)' assets/SHA256SUMS "$RUNNER_TEMP/old-sums" >> assets/SHA256SUMS
+              cat assets/SHA256SUMS
+            fi
             gh release upload "$TAG" assets/* --clobber -R "$GITHUB_REPOSITORY"
           else
             flags=(--draft --verify-tag --generate-notes --title "Unknown Sources ${version}")
