@@ -533,6 +533,38 @@ private:
 };
 }  // namespace
 
+TEST_CASE("an import reads asset bundles whose path is past 260 characters") {
+  Directory d;
+  const auto from = d.root / std::string(80, 'a') / std::string(80, 'b');
+  const auto bundle = std::string(100, 'c') + ".unity.assets.123456789";
+  fs::create_directories(paths::io_path(from / "com.example.game"));
+  apk(d.root / "game.apk", "com.example.game", 12, 50);
+  fs::copy_file(d.root / "game.apk", paths::io_path(from / "game.apk"));
+  fs::remove(d.root / "game.apk");
+  std::ofstream(paths::io_path(from / "com.example.game" / bundle), std::ios::binary) << "bundle data";
+  REQUIRE((from / "com.example.game" / bundle).native().size() > 260);
+  for (const auto &picked : {from, from / "game.apk"}) {
+    const auto sources = import::open_local(picked);
+    REQUIRE(sources.size() == 1);
+    REQUIRE(sources.front()->data.size() == 1);
+    CHECK(sources.front()->data.front().name == bundle);
+    std::string read;
+    sources.front()->read(sources.front()->data.front(),
+                          [&](auto chunk) { read.append(chunk.begin(), chunk.end()); }, {});
+    CHECK(read == "bundle data");
+  }
+  // One that cannot be opened is named, with the system's reason.
+  const auto source = std::move(import::open_local(from).front());
+  fs::remove(paths::io_path(from / "com.example.game" / bundle));
+  std::string error;
+  try {
+    source->read(source->data.front(), [](auto) {}, {});
+  } catch (const std::exception &e) {
+    error = e.what();
+  }
+  CHECK(error.starts_with("Could not read " + bundle + " from the import folder ("));
+  fs::remove_all(paths::io_path(d.root / std::string(80, 'a')));
+}
 TEST_CASE("an import job installs the source's files, completes them from an owned build, and resumes") {
   Directory d;
   const auto games = d.root / "games", from = d.root / "from";

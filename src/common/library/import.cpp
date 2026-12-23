@@ -4,9 +4,11 @@
 #include "common/log.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <fstream>
 #include <map>
 #include <set>
+#include <system_error>
 
 namespace venture::import {
 namespace {
@@ -20,8 +22,16 @@ constexpr std::size_t kScanLimit = 20000;  // directory entries looked at per pi
 // Streams `file`, read at `path`, from `offset`.
 void read_file(const fs::path &path, const SourceFile &file, std::uint64_t offset,
                const std::function<void(std::span<const std::uint8_t>)> &sink, std::stop_token stop) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) throw std::runtime_error("Could not read " + file.name + " from the import folder.");
+  // Asset bundles have long names: a folder lists them past Windows' 260
+  // characters, but only the long-path form opens them there.
+  errno = 0;
+  std::ifstream in(paths::io_path(path), std::ios::binary);
+  if (!in) {
+    const auto reason = errno;
+    log::warn("import", "Could not open {} ({} characters): error {}", paths::utf8(path), path.native().size(), reason);
+    throw std::runtime_error("Could not read " + file.name + " from the import folder" +
+                             (reason ? " (" + std::generic_category().message(reason) + ")." : "."));
+  }
   in.seekg(std::streamoff(offset));
   std::vector<std::uint8_t> buffer(1 << 20);
   std::uint64_t total = offset;
@@ -291,17 +301,19 @@ std::vector<std::unique_ptr<Source>> open_local(const fs::path &picked, std::sto
     return open_documents(docs, paths::utf8(picked), stop);
   std::vector<std::unique_ptr<Source>> out;
   std::error_code ec;
-  if (fs::is_regular_file(picked, ec) && !is_apk(picked)) {
+  const auto at = picked.empty() ? picked : paths::io_path(picked);
+  if (fs::is_regular_file(at, ec) && !is_apk(picked)) {
     if (!android::is_archive(picked))
       throw std::runtime_error("Choose an APK, a folder, or a ZIP archive holding an APK and its data folder.");
     open_archive(out, picked, paths::utf8(picked), paths::utf8(picked), {}, stop);
-  } else if (fs::is_regular_file(picked, ec) || fs::is_directory(picked, ec)) {
-    const bool file = fs::is_regular_file(picked, ec);
+  } else if (fs::is_regular_file(at, ec) || fs::is_directory(at, ec)) {
+    const bool file = fs::is_regular_file(at, ec);
     const auto root = file ? picked.parent_path() : picked;
     // Files under the root, up to three levels deep, '/'-separated.
     std::vector<std::pair<std::string, std::uint64_t>> listing;
     auto options = fs::directory_options::skip_permission_denied;
-    for (auto it = fs::recursive_directory_iterator(root, options, ec);
+    const auto scanned = paths::io_path(root);  // folders past 260 characters too
+    for (auto it = fs::recursive_directory_iterator(scanned, options, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
       if (stop.stop_requested()) throw std::runtime_error("Cancelled.");
       if (listing.size() >= kScanLimit) break;
@@ -310,7 +322,7 @@ std::vector<std::unique_ptr<Source>> open_local(const fs::path &picked, std::sto
       // A Venture install's .obb holds links to its own files, not more of them.
       if (it->is_directory(entry_ec) && it->path().filename() == ".obb") it.disable_recursion_pending();
       if (!it->is_regular_file(entry_ec)) continue;
-      auto relative = paths::utf8(it->path().lexically_relative(root));
+      auto relative = paths::utf8(it->path().lexically_relative(scanned));
       std::ranges::replace(relative, '\\', '/');
       listing.emplace_back(std::move(relative), it->file_size(entry_ec));
     }

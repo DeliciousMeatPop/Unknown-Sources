@@ -23,9 +23,10 @@ size_t read_at(void *opaque, mz_uint64 offset, void *buffer, size_t n) {
 }
 }  // namespace
 Archive::Archive(const fs::path &file) : state_(std::make_unique<State>()) {
-  state_->file.open(file, std::ios::binary);
+  const auto path = paths::io_path(file);  // opens past 260 characters on Windows
+  state_->file.open(path, std::ios::binary);
   std::error_code ec;
-  state_->size = fs::file_size(file, ec);
+  state_->size = fs::file_size(path, ec);
   if (!state_->file || ec) throw std::runtime_error("Could not open " + paths::utf8(file.filename()) + ".");
   state_->zip.m_pRead = read_at;
   state_->zip.m_pIO_opaque = state_.get();
@@ -76,7 +77,7 @@ void Archive::extract(const Entry &entry, const std::function<void(std::span<con
     throw std::runtime_error(entry.name + " in the archive is damaged.");
 }
 bool is_archive(const fs::path &file) {
-  std::ifstream in(file, std::ios::binary);
+  std::ifstream in(paths::io_path(file), std::ios::binary);
   char magic[4]{};
   in.read(magic, 4);
   return in.gcount() == 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
